@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { isAdminRole } from '@/lib/roles';
+import { canManageAttendance } from '@/lib/roles';
 import { loadOfficeHours, formatMinutes } from '@/lib/officeHours';
 
 export const dynamic = 'force-dynamic';
@@ -28,7 +28,7 @@ async function requireAdminRole(supabase: Awaited<ReturnType<typeof createClient
     .select('role, is_active')
     .eq('id', user.id)
     .maybeSingle();
-  return !!actor && actor.is_active !== false && isAdminRole(actor.role);
+  return !!actor && actor.is_active !== false && canManageAttendance(actor.role);
 }
 
 export async function GET(request: Request) {

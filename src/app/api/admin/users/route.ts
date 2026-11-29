@@ -10,6 +10,7 @@ const ALLOWED_ROLES = [
   'admin',
   'limited_admin',
   'it',
+  'office_girl',
   'owner',
   'broker',
   'branch_manager',

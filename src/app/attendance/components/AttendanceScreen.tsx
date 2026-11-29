@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { LayoutGrid, UserCheck } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { isAdminRole } from '@/lib/roles';
+import { isAdminRole, canManageAttendance } from '@/lib/roles';
 import EmployeeAttendanceView from './EmployeeAttendanceView';
 import AdminQuickAttendance from './AdminQuickAttendance';
 
@@ -32,7 +32,7 @@ export default function AttendanceScreen() {
     );
   }
 
-  const isAdminOrOwner = isAdminRole(profile?.role);
+  const isAdminOrOwner = canManageAttendance(profile?.role);
 
   // Regular employees keep the personal self check-in as their only view.
   if (!isAdminOrOwner) {

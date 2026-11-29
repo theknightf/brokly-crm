@@ -53,3 +53,14 @@ export function canUseItConsole(role?: string | null): boolean {
   const r = normalizeRole(role);
   return r === 'it' || r === 'owner';
 }
+
+/** Office girl: office staff who log the employees' attendance (Quick Team Logger) and nothing else. */
+export function isOfficeGirlRole(role?: string | null): boolean {
+  const r = normalizeRole(role);
+  return r === 'office_girl' || r === 'officegirl';
+}
+
+/** Who may log other people's attendance: owners, admins and the office girl. */
+export function canManageAttendance(role?: string | null): boolean {
+  return isAdminRole(role) || isOfficeGirlRole(role);
+}

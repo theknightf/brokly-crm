@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { isAdminRole } from '@/lib/roles';
+import { canManageAttendance } from '@/lib/roles';
 import { loadOfficeHours } from '@/lib/officeHours';
 import { cairoISOFromWall, dayOfWeek } from '@/lib/attendanceLogic';
 
@@ -54,7 +54,7 @@ export async function POST(request: Request) {
     .select('id, role, is_active')
     .eq('id', user.id)
     .maybeSingle();
-  if (!actor || actor.is_active === false || !isAdminRole(actor.role)) {
+  if (!actor || actor.is_active === false || !canManageAttendance(actor.role)) {
     return NextResponse.json({ error: 'Forbidden — admin or owner only' }, { status: 403 });
   }
 

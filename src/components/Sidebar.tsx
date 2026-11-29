@@ -33,7 +33,7 @@ import {
 import { usePendingDuplicates } from '@/hooks/usePendingDuplicates';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLanguage } from '@/contexts/LanguageContext';
-import { isAdminRole, canViewTeams, canUseItConsole, isItRole } from '@/lib/roles';
+import { isAdminRole, canViewTeams, canUseItConsole, isItRole, isOfficeGirlRole } from '@/lib/roles';
 import { usePwaAgentRestriction, isPwaAgentAllowedPath } from '@/hooks/usePwaAgentRestriction';
 
 interface NavItem {
@@ -460,7 +460,8 @@ function SidebarContent({
                 (canWatchTeams || item.id !== 'nav-teams') &&
                 (!pwaAgent || isPwaAgentAllowedPath(item.href)) &&
                 (item.id !== 'nav-it' || canUseItConsole(profile?.role)) &&
-                (!isItRole(profile?.role) || item.id === 'nav-it' || item.id === 'nav-settings')
+                (!isItRole(profile?.role) || item.id === 'nav-it' || item.id === 'nav-settings') &&
+                (!isOfficeGirlRole(profile?.role) || item.id === 'nav-attendance' || item.id === 'nav-settings')
             ),
           }))
           .filter((group) => group.items.length > 0)

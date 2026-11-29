@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { isAdminRole } from '@/lib/roles';
+import { canManageAttendance } from '@/lib/roles';
 import { loadOfficeHours } from '@/lib/officeHours';
 import { cairoMinutesOfISO } from '@/lib/attendanceLogic';
 
@@ -47,7 +47,7 @@ async function requireAdmin(supabase: Awaited<ReturnType<typeof createClient>>) 
     .eq('id', user.id)
     .maybeSingle();
 
-  if (!actor || actor.is_active === false || !isAdminRole(actor.role)) return null;
+  if (!actor || actor.is_active === false || !canManageAttendance(actor.role)) return null;
   return actor;
 }
 

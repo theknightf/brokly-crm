@@ -13,7 +13,7 @@ const AssistantChatWidget = dynamic(() => import('./assistant/AssistantChatWidge
 import { useLanguage } from '@/contexts/LanguageContext';
 import { usePwaAgentRestriction, isPwaAgentAllowedPath, PWA_AGENT_HOME } from '@/hooks/usePwaAgentRestriction';
 import { useAuth } from '@/contexts/AuthContext';
-import { isItRole } from '@/lib/roles';
+import { isItRole, isOfficeGirlRole } from '@/lib/roles';
 
 interface AppLayoutProps {
   children: React.ReactNode;
@@ -38,6 +38,11 @@ export default function AppLayout({ children, fill = false }: AppLayoutProps) {
   // IT staff only get the IT console (and Settings); lead data pages are not theirs.
   const { profile: itProfile } = useAuth();
   const itOnly = isItRole(itProfile?.role);
+  // The office girl only logs the team's attendance.
+  const officeOnly = isOfficeGirlRole(itProfile?.role);
+  useEffect(() => {
+    if (officeOnly && !((pathname || '').startsWith('/attendance') || (pathname || '').startsWith('/settings'))) router.replace('/attendance');
+  }, [officeOnly, pathname, router]);
   useEffect(() => {
     if (itOnly && !(pathname === '/it' || (pathname || '').startsWith('/settings'))) router.replace('/it');
   }, [itOnly, pathname, router]);
