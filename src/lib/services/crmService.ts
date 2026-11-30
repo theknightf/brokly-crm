@@ -582,21 +582,21 @@ async function applyLeadFilters(
   if (hasActionFilter) {
     try {
       if (actionFrom || actionTo) {
-        if (actionFrom) query = query.gte('last_action_at', `${actionFrom}T00:00:00.000Z`);
-        if (actionTo) query = query.lte('last_action_at', `${actionTo}T23:59:59.999Z`);
+        if (actionFrom) query = query.gte('last_real_action_at', `${actionFrom}T00:00:00.000Z`);
+        if (actionTo) query = query.lte('last_real_action_at', `${actionTo}T23:59:59.999Z`);
         if (actionTaken === 'no-action') {
-          query = query.is('last_action_at', null);
+          query = query.is('last_real_action_at', null);
         }
       } else if (actionTaken === 'today') {
         const start = new Date();
         start.setHours(0, 0, 0, 0);
         const end = new Date();
         end.setHours(23, 59, 59, 999);
-        query = query.gte('last_action_at', start.toISOString()).lte('last_action_at', end.toISOString());
+        query = query.gte('last_real_action_at', start.toISOString()).lte('last_real_action_at', end.toISOString());
       } else if (actionTaken === 'no-action') {
         const start = new Date();
         start.setHours(0, 0, 0, 0);
-        query = query.or(`last_action_at.is.null,last_action_at.lt.${start.toISOString()}`);
+        query = query.or(`last_real_action_at.is.null,last_real_action_at.lt.${start.toISOString()}`);
       }
     } catch {
       useFallbackContacted = true;
@@ -1553,7 +1553,7 @@ export const leadsService = {
       status: 'crm_status',
       followUpDue: 'follow_up_due',
       createdAt: 'created_at',
-      lastActionAt: 'last_action_at',
+      lastActionAt: 'last_real_action_at',
     };
     const column = columnMap[sortKey] || 'created_at';
 
@@ -1581,7 +1581,7 @@ export const leadsService = {
       const to = from + pageSize - 1;
 
       const { data, error, count } = await query
-        .order(column, { ascending: sortDir !== 'desc', ...(column === 'last_action_at' ? { nullsFirst: false } : {}) })
+        .order(column, { ascending: sortDir !== 'desc', ...(column === 'last_real_action_at' ? { nullsFirst: false } : {}) })
         .range(from, to);
 
       if (error) {
@@ -1620,7 +1620,7 @@ export const leadsService = {
             } else if ((actionTaken === 'no-action' || contacted === 'not-today') && s.size) {
               retryQuery = retryQuery.not('id', 'in', `(${[...s].map((id) => `"${id}"`).join(',')})`);
             }
-            const r2: any = await retryQuery.order(column, { ascending: sortDir !== 'desc', ...(column === 'last_action_at' ? { nullsFirst: false } : {}) }).range(from, to);
+            const r2: any = await retryQuery.order(column, { ascending: sortDir !== 'desc', ...(column === 'last_real_action_at' ? { nullsFirst: false } : {}) }).range(from, to);
             if (r2.error) throw new Error(r2.error.message || 'Failed to load leads');
             return {
               data: (r2.data || []).map((row: any) => {
@@ -1681,7 +1681,7 @@ export const leadsService = {
 };
 
 function rowToLead(row: any) {
-  const lastActionAt: string | null = row.last_action_at ?? null;
+  const lastActionAt: string | null = row.last_real_action_at ?? null;
   let actionTakenToday = false;
   if (lastActionAt) {
     try {
