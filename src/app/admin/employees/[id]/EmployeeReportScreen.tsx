@@ -38,6 +38,9 @@ interface Summary {
   hours_worked: number;
   active_hours_label: string;
   actions: number;
+  notes?: number;
+  status_updates?: number;
+  answered_calls?: number;
   leads_created: number;
   leads_assigned: number;
   leads_owned_total?: number;
@@ -189,6 +192,9 @@ export default function EmployeeReportScreen({ employeeId }: { employeeId: strin
       ['Work hours', s.work_hours_label],
       ['Active hours', s.active_hours_label],
       ['Leads created', s.leads_created],
+      ['Total actions', s.actions],
+      ['Notes', s.notes ?? 0],
+      ['Stage changes', s.status_updates ?? 0],
       ['Leads assigned', s.leads_assigned],
       ['Leads with no note or call', s.leads_unworked ?? 0],
       ['Calls', s.calls],
@@ -379,7 +385,7 @@ export default function EmployeeReportScreen({ employeeId }: { employeeId: strin
                 sub={`of ${data.summary.leads_owned_total ?? 0} leads he owns`}
               />
               <StatCard icon={<Bell size={14} />} label="Follow-ups" value={data.summary.followups} sub={`${data.summary.followups_completed} done`} />
-              <StatCard icon={<Clock size={14} />} label="Activity" value={data.summary.actions} />
+              <StatCard icon={<Clock size={14} />} label="Total actions" value={data.summary.actions} sub={`${data.summary.notes ?? 0} notes · ${data.summary.status_updates ?? 0} stage changes · ${data.summary.calls} calls`} />
               <StatCard icon={<Wallet size={14} />} label="Expenses" value={`${data.summary.expenses_total.toLocaleString()}`} />
               <StatCard
                 icon={<CheckCircle2 size={14} />}

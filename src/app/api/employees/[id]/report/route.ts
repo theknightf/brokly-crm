@@ -171,7 +171,7 @@ export async function GET(
     const evaluations = (evalRes as any)?.data || [];
 
     const activeSeconds = daily.reduce((s: number, r: any) => s + (r.total_active_seconds || 0), 0);
-    const actions = activity.length;
+    let actions = activity.length;
 
     // Leads he owns now that have no note and no call log (a call log counts as work).
     let unworkedLeads = 0;
@@ -184,23 +184,23 @@ export async function GET(
     } catch {}
 
     const myLeads = leads;
-    const leadsCreated = myLeads.filter((l: any) => l.created_by === employeeId).length;
-    const leadsAssigned = myLeads.filter((l: any) => l.assigned_to === employeeId).length;
+    let leadsCreated = myLeads.filter((l: any) => l.created_by === employeeId).length;
+    let leadsAssigned = myLeads.filter((l: any) => l.assigned_to === employeeId).length;
 
-    const callsCount = calls.length;
-    const whatsappCount = calls.filter((c: any) => c.channel === 'WhatsApp').length;
-    const emailCount = calls.filter((c: any) => c.channel === 'Email').length;
-    const callOnlyCount = calls.filter((c: any) => CALL_TYPES.includes(c.channel || '')).length;
+    let callsCount = calls.length;
+    let whatsappCount = calls.filter((c: any) => c.channel === 'WhatsApp').length;
+    let emailCount = calls.filter((c: any) => c.channel === 'Email').length;
+    let callOnlyCount = calls.filter((c: any) => CALL_TYPES.includes(c.channel || '')).length;
 
     let callSeconds = 0;
     calls.forEach((c: any) => (callSeconds += Number(c.duration_seconds) || 0));
 
     const activeFollowups = followups.filter((f: any) => f.follow_up_status !== 'Cancelled');
-    const totalFollowups = activeFollowups.length;
-    const completedFollowups = activeFollowups.filter(
+    let totalFollowups = activeFollowups.length;
+    let completedFollowups = activeFollowups.filter(
       (f: any) => f.follow_up_status === 'Completed' || f.completed_at
     ).length;
-    const overdueFollowups = activeFollowups.filter(
+    let overdueFollowups = activeFollowups.filter(
       (f: any) =>
         (f.follow_up_status === 'Pending' ||
           f.follow_up_status === 'In Progress' ||
@@ -208,13 +208,46 @@ export async function GET(
         new Date(f.due_date + 'T23:59:59') < new Date(todayStr + 'T00:00:00')
     ).length;
 
-    const overdueLeads = myLeads.filter(
+    let overdueLeads = myLeads.filter(
       (l: any) =>
         l.lead_status !== 'Won' &&
         l.lead_status !== 'Lost' &&
         l.follow_up_due &&
         new Date(l.follow_up_due + 'T23:59:59') < new Date(todayStr + 'T00:00:00')
     ).length;
+
+    // ACCURATE numbers. The rows fetched above are capped (500 leads / 500 calls / 500 follow-ups) and `actions` counted every
+    // user_actions row, so busy agents showed capped or inflated figures that did not match the leaderboard. The database
+    // computes the exact values for the period (same source as the website leaderboard); if it is unavailable we keep the
+    // fetched-rows fallback.
+    let exactCallSeconds: number | null = null;
+    let notesCount = 0;
+    let statusUpdatesCount = 0;
+    let answeredCallsCount = 0;
+    try {
+      const { data: st, error: stErr } = await supabase.rpc('employee_report_stats', { p_user: employeeId, p_from: from, p_to: to });
+      if (!stErr && st && typeof st === 'object') {
+        const n = (v: unknown) => Number(v) || 0;
+        actions = n((st as any).actions);
+        leadsCreated = n((st as any).leads_created);
+        leadsAssigned = n((st as any).leads_assigned);
+        callsCount = n((st as any).contact_messages);
+        callOnlyCount = n((st as any).calls);
+        whatsappCount = n((st as any).whatsapp);
+        emailCount = n((st as any).emails);
+        exactCallSeconds = n((st as any).call_seconds);
+        notesCount = n((st as any).notes);
+        statusUpdatesCount = n((st as any).status_updates);
+        answeredCallsCount = n((st as any).answered_calls);
+        totalFollowups = n((st as any).followups);
+        completedFollowups = n((st as any).followups_completed);
+        overdueFollowups = n((st as any).followups_overdue);
+        overdueLeads = n((st as any).overdue_leads);
+      }
+    } catch {
+      /* keep the fallback numbers */
+    }
+    if (exactCallSeconds !== null) callSeconds = exactCallSeconds;
 
     const visitsCompleted = visits.filter((v: any) => v.status === 'completed' || v.check_out_at).length;
     const visitsTotal = visits.filter((v: any) => v.status !== 'cancelled' && v.status !== 'no_show').length;
@@ -371,6 +404,9 @@ export async function GET(
         hours_worked: Math.round(hoursWorked * 100) / 100,
         active_hours_label: fmtDur(activeSeconds),
         actions,
+        notes: notesCount,
+        status_updates: statusUpdatesCount,
+        answered_calls: answeredCallsCount,
         leads_created: leadsCreated,
         leads_assigned: leadsAssigned,
         leads_owned_total: ownedLeadsTotal,
