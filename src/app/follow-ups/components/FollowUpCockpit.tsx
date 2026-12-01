@@ -221,6 +221,9 @@ export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit }
   const [drawer, setDrawer] = useState<{ id: string; mode: DrawerMode } | null>(null);
   const [expandedNotes, setExpandedNotes] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  // Only a page of cards is in the DOM at a time. Thousands of cards (the owner's Today list) is what made the page lag.
+  const CARD_PAGE = 40;
+  const [shown, setShown] = useState(CARD_PAGE);
 
   const open = useMemo(
     () =>
@@ -243,7 +246,8 @@ export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit }
     const byDue = (a: { fu: FollowUp }, b: { fu: FollowUp }) =>
       `${a.fu.dueDate} ${a.fu.dueTime || ''}`.localeCompare(`${b.fu.dueDate} ${b.fu.dueTime || ''}`);
     const hot = visible.filter((x) => x.sig.heat === 'hot' && x.sig.daysToDue === 0).sort(byDue);
-    const rest = visible.filter((x) => !hot.includes(x));
+    const hotSet = new Set(hot);
+    const rest = visible.filter((x) => !hotSet.has(x));
     const fading = rest.filter((x) => x.sig.daysOverdue > 0).sort((a, b) => a.sig.health - b.sig.health);
     const todayList = rest.filter((x) => x.sig.daysOverdue === 0 && x.sig.daysToDue === 0).sort(byDue);
     const scheduled = rest.filter((x) => x.sig.daysToDue > 0).sort(byDue);
@@ -254,6 +258,22 @@ export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit }
       { key: 'scheduled', title: 'Scheduled', hint: 'Coming up', icon: <Zap size={14} />, rows: scheduled },
     ].filter((g) => g.rows.length > 0);
   }, [visible]);
+
+  useEffect(() => {
+    setShown(CARD_PAGE);
+  }, [quick]);
+
+  const windowed = useMemo(() => {
+    let budget = shown;
+    const out: { key: string; title: string; hint: string; icon: React.ReactNode; rows: typeof visible; shownRows: typeof visible }[] = [];
+    for (const g of groups) {
+      const take = g.rows.slice(0, Math.max(0, budget));
+      budget -= take.length;
+      if (take.length) out.push({ ...g, shownRows: take });
+    }
+    return out;
+  }, [groups, shown]);
+  const totalVisible = useMemo(() => groups.reduce((n, g) => n + g.rows.length, 0), [groups]);
 
   // 1-4 switch the quick filter; Esc closes the drawer. Ignored while typing.
   useEffect(() => {
@@ -407,7 +427,7 @@ export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit }
           </p>
         </div>
       ) : (
-        groups.map((g) => (
+        windowed.map((g) => (
           <section key={g.key} aria-label={g.title} className="space-y-2">
             <div className="flex items-center gap-2 px-1">
               <span className="text-muted-foreground">{g.icon}</span>
@@ -418,7 +438,7 @@ export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit }
               <span className="text-xs text-muted-foreground">{g.hint}</span>
             </div>
             <div className="space-y-2">
-              {g.rows.map(({ fu, sig }) => (
+              {g.shownRows.map(({ fu, sig }) => (
                 <Card
                   key={fu.id}
                   fu={fu}
@@ -443,6 +463,15 @@ export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit }
             </div>
           </section>
         ))
+      )}
+      {totalVisible > shown && (
+        <button
+          type="button"
+          onClick={() => setShown((n) => n + CARD_PAGE)}
+          className="w-full rounded-xl border border-border bg-card py-3 text-sm font-semibold text-primary transition-colors hover:bg-muted/50"
+        >
+          Show more ({totalVisible - shown} left)
+        </button>
       )}
 
       {/* Action drawer */}

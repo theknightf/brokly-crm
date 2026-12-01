@@ -2,7 +2,6 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { createClient as createServerClient } from '@/lib/supabase/server';
 import { isAdminRole } from '@/lib/roles';
-import { fetchAllRows } from '@/lib/supabase/fetchAllRows';
 
 export const dynamic = 'force-dynamic';
 
@@ -70,149 +69,33 @@ export async function GET() {
     const isAdmin = isAdminRole(profileRole as any);
     const isTeamLeader = !isAdmin && (profileRole === 'team_leader' || profileRole === 'Team Lead' || profileRole === 'manager');
 
-    // A plain `.limit(500)` returned only the 500 OLDEST rows (everything due up to mid-October), so the owner's list
-    // showed stale items and none of today's or upcoming follow-ups. Read every row, page by page, instead.
-    const base = () =>
-      db.from('follow_ups').select('*').order('due_date', { ascending: true }).order('id', { ascending: true });
-    // One query per scope, results merged. A single `lead_id IN (...)` with hundreds of ids made the request URL too
-    // long, so agents with many leads (e.g. 400+) got an error and an empty page.
-    const scopes: ((q: any) => any)[] = [];
-
-    if (isAdmin) {
-      scopes.push((q) => q);
-    } else {
-      let ownerIds: string[] = [user.id];
-      if (isTeamLeader) {
-        try {
-          const { data: teams } = await db.from('teams').select('id').eq('leader_id', user.id);
-          const teamIds = (teams || []).map((t: any) => t.id);
-          if (teamIds.length > 0) {
-            const { data: members } = await db.from('team_memberships').select('user_id').in('team_id', teamIds);
-            if (members && members.length > 0) {
-              ownerIds = Array.from(new Set([user.id, ...members.map((m: any) => m.user_id)]));
-            }
+    // Whose follow-ups this person may see: everything for admins, their own for agents, their team's for team leaders.
+    let ownerIds: string[] = [user.id];
+    if (isTeamLeader) {
+      try {
+        const { data: teams } = await db.from('teams').select('id').eq('leader_id', user.id);
+        const teamIds = (teams || []).map((t: any) => t.id);
+        if (teamIds.length > 0) {
+          const { data: members } = await db.from('team_memberships').select('user_id').in('team_id', teamIds);
+          if (members && members.length > 0) {
+            ownerIds = Array.from(new Set([user.id, ...members.map((m: any) => m.user_id)]));
           }
-        } catch {}
-      }
-      scopes.push((q) => q.in('created_by', ownerIds));
-      // Only leads carrying a follow-up date can have a live follow-up, which keeps this list short.
-      const idList = ownerIds.join(',');
-      const { data: scopedLeads } = await fetchAllRows<any>(
-        (from, to) =>
-          db
-            .from('leads')
-            .select('id')
-            .or(`assigned_to.in.(${idList}),created_by.in.(${idList})`)
-            .not('follow_up_due', 'is', null)
-            .order('id', { ascending: true })
-            .range(from, to),
-        1000,
-        20000
-      );
-      const scopedIds = (scopedLeads || []).map((l: any) => l.id);
-      for (let i = 0; i < scopedIds.length; i += 80) {
-        const chunk = scopedIds.slice(i, i + 80);
-        scopes.push((q) => q.in('lead_id', chunk));
-      }
+        }
+      } catch {}
     }
 
-    let error: any = null;
-    const merged = new Map<string, any>();
-    for (let i = 0; i < scopes.length && !error; i += 5) {
-      const results = await Promise.all(
-        scopes.slice(i, i + 5).map((sc) => fetchAllRows<any>((from, to) => sc(base()).range(from, to), 1000, 10000))
-      );
-      for (const r of results) {
-        if (r.error) error = r.error;
-        for (const row of r.data || []) merged.set(row.id, row);
-      }
-    }
-    const data = Array.from(merged.values());
+    // ONE database call does the scoping, the lead / owner / last-call joins and the "live" rules (see the SQL function).
+    // This used to read every row and then query the leads 100 at a time, one request after another (about 120 round
+    // trips for the owner), which is why the page lagged.
+    const { data, error } = await db.rpc('follow_ups_feed', { p_is_admin: isAdmin, p_owner_ids: ownerIds, p_done_limit: 400 });
     if (error) {
-      // Same convention as /api/workspace/follow-ups: HTTP 200 with an empty
-      // list + error text, so the UI can show the message instead of a blank page.
-      return NextResponse.json(
-        { followUps: [], count: 0, error: error.message },
-        { status: 200 }
-      );
+      // Same convention as /api/workspace/follow-ups: HTTP 200 with an empty list + error text, so the UI shows the message.
+      return NextResponse.json({ followUps: [], count: 0, error: error.message }, { status: 200 });
     }
-    // A follow-up linked to a lead is only "live" while the lead still carries that follow-up date: once the agent
-    // calls/updates the lead, follow_up_due is cleared (unless a new date is set), so the row must leave the queue.
-    // Closed rows (Completed / Cancelled) stay for history. Rows without a lead are kept as they are.
-    const all: any[] = data || [];
-    const leadIds = Array.from(new Set(all.map((r) => r.lead_id).filter(Boolean))) as string[];
-    const leadMap = new Map<string, any>();
-    for (let i = 0; i < leadIds.length; i += 100) {
-      const chunk = leadIds.slice(i, i + 100);
-      const { data: ls } = await db
-        .from('leads')
-        .select('id, name, phone, crm_status, assigned_to, follow_up_due, budget_max, last_action_at')
-        .in('id', chunk);
-      for (const l of ls || []) leadMap.set(l.id, l);
-    }
-    // Latest call per lead (context for the cockpit cards). Best-effort: the view may not exist on older databases.
-    const lastCalls = new Map<string, any>();
-    try {
-      for (let i = 0; i < leadIds.length; i += 100) {
-        const { data: cs } = await db
-          .from('lead_last_call')
-          .select('lead_id, created_at, outcome')
-          .in('lead_id', leadIds.slice(i, i + 100));
-        for (const c of cs || []) lastCalls.set(c.lead_id, c);
-      }
-    } catch {}
-    const ownerIds = Array.from(new Set(Array.from(leadMap.values()).map((l) => l.assigned_to).filter(Boolean))) as string[];
-    const ownerNames = new Map<string, string>();
-    for (let i = 0; i < ownerIds.length; i += 100) {
-      const { data: us } = await db.from('user_profiles').select('id, full_name').in('id', ownerIds.slice(i, i + 100));
-      for (const u of us || []) ownerNames.set(u.id, u.full_name);
-    }
-    const TERMINAL = new Set([
-      'done deal', 'not interested', 'cancellation', 'duplicate leads', 'wrong number', 'closed number', 'low budget',
-    ]);
-    const seenLeads = new Set<string>();
-    const live = all.filter((r) => {
-      if (!r.lead_id) return true;
-      if (['Completed', 'Cancelled'].includes(r.follow_up_status)) return true;
-      const lead = leadMap.get(r.lead_id);
-      if (!lead || !lead.follow_up_due) return false;
-      if (String(lead.follow_up_due).slice(0, 10) !== String(r.due_date).slice(0, 10)) return false;
-      if (TERMINAL.has(String(lead.crm_status || '').toLowerCase())) return false;
-      if (seenLeads.has(r.lead_id)) return false; // one live row per lead
-      seenLeads.add(r.lead_id);
-      return true;
-    });
-    const rows = live.map((r: any) => {
-      const base = rowToFollowUp(r);
-      const lead = r.lead_id ? leadMap.get(r.lead_id) : null;
-      const owner = lead?.assigned_to ? ownerNames.get(lead.assigned_to) : '';
-      return {
-        ...base,
-        leadStatus: lead?.crm_status || '',
-        leadPhone: lead?.phone || base.contactPhone || '',
-        budgetMax: lead?.budget_max ? Number(lead.budget_max) : null,
-        lastActionAt: lead?.last_action_at || null,
-        lastCallAt: (r.lead_id && lastCalls.get(r.lead_id)?.created_at) || null,
-        lastCallOutcome: (r.lead_id && lastCalls.get(r.lead_id)?.outcome) || '',
-        // The responsible agent is the lead's CURRENT owner. The text stored on the follow-up row is a copy taken when it
-        // was created (often the owner who scheduled it), so it must not decide whose follow-up this is.
-        agent: owner || base.agent || '',
-        agentInitials:
-          (owner ? '' : base.agentInitials) ||
-          (owner || '')
-            .split(' ')
-            .map((p: string) => p[0])
-            .join('')
-            .slice(0, 2)
-            .toUpperCase(),
-      };
-    });
-    return NextResponse.json({ followUps: rows, count: rows.length, hiddenStale: all.length - live.length });
+    const rows = Array.isArray(data) ? data : [];
+    return NextResponse.json({ followUps: rows, count: rows.length });
   } catch (e: any) {
-    return NextResponse.json(
-      { followUps: [], count: 0, error: e?.message || 'Failed to load follow-ups' },
-      { status: 200 }
-    );
+    return NextResponse.json({ followUps: [], count: 0, error: e?.message || 'Failed to load follow-ups' }, { status: 200 });
   }
 }
 

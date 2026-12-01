@@ -76,7 +76,7 @@ const TAB_LABEL: Record<Tab, string> = {
   done: 'Done',
 };
 const PRIORITY_RANK: Record<string, number> = { High: 0, Medium: 1, Low: 2 };
-const PAGE = 100;
+const PAGE = 50; // render only a page of rows at a time: thousands of rows in the DOM is what made the page laggy
 
 const day = (s?: string | null) => (s || '').slice(0, 10);
 
@@ -136,25 +136,41 @@ export default function FollowUpsManagementScreen() {
   const [editTarget, setEditTarget] = useState<FollowUp | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<FollowUp[] | null>(null);
   const loadedOnce = useRef(false);
+  const inflight = useRef<Promise<void> | null>(null);
+  const lastLoadAt = useRef(0);
 
   // First load shows a loader; later refreshes (focus, other tabs' changes, after an action) keep the page in place.
-  const load = useCallback(async () => {
-    if (loadedOnce.current) setRefreshing(true);
-    else setLoading(true);
-    try {
-      const data = (await followUpsService.getAll()) as FollowUp[];
-      setItems(data || []);
-      setError(null);
-      loadedOnce.current = true;
-    } catch (e: any) {
-      const msg = e?.message || 'Could not load follow-ups. Check your connection and retry.';
-      if (!loadedOnce.current) setError(msg);
-      else toast.error(msg);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+  // Refreshes are coalesced: a window focus + visibility change + the mutation event that follow one click used to fire
+  // 3-4 full reloads. A request already running is reused, and an automatic refresh within 4 s of the last one is skipped;
+  // `load(true)` (after the user's own action or save) always refreshes.
+  const load = useCallback(async (force?: unknown) => {
+    if (inflight.current) return inflight.current;
+    if (!force && loadedOnce.current && Date.now() - lastLoadAt.current < 4000) return;
+    const run = (async () => {
+      if (loadedOnce.current) setRefreshing(true);
+      else setLoading(true);
+      try {
+        const data = (await followUpsService.getAll()) as FollowUp[];
+        setItems(data || []);
+        setError(null);
+        loadedOnce.current = true;
+      } catch (e: any) {
+        const msg = e?.message || 'Could not load follow-ups. Check your connection and retry.';
+        if (!loadedOnce.current) setError(msg);
+        else toast.error(msg);
+      } finally {
+        lastLoadAt.current = Date.now();
+        setLoading(false);
+        setRefreshing(false);
+        inflight.current = null;
+      }
+    })();
+    inflight.current = run;
+    return run;
   }, []);
+
+  // Explicit refresh (user action, retry, drawer / cockpit changes): never skipped by the coalescing above.
+  const reload = useCallback(() => load(true), [load]);
 
   useEffect(() => {
     void load();
@@ -251,7 +267,7 @@ export default function FollowUpsManagementScreen() {
       if (ok) toast.success(list.length === 1 ? label : `${label}: ${ok}${failed ? ` (${failed} failed)` : ''}`);
       if (!ok && failed) toast.error('Nothing was changed. Check your permission or connection.');
       setSelected(new Set());
-      await load();
+      await load(true);
     } finally {
       setBusy(false);
     }
@@ -263,7 +279,7 @@ export default function FollowUpsManagementScreen() {
       toast.success(editTarget ? 'Follow-up updated' : 'Follow-up scheduled');
       setAddOpen(false);
       setEditTarget(null);
-      await load();
+      await load(true);
     } catch (e: any) {
       toast.error(e?.message || 'Could not save the follow-up');
     }
@@ -281,7 +297,7 @@ export default function FollowUpsManagementScreen() {
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j?.error || 'Repair failed');
       toast.success(`Repaired: ${j.created || 0} created, ${j.updated || 0} updated, ${j.cancelled || 0} cancelled`);
-      await load();
+      await load(true);
     } catch (e: any) {
       toast.error(e?.message || 'Repair failed');
     } finally {
@@ -319,7 +335,7 @@ export default function FollowUpsManagementScreen() {
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <button
             type="button"
-            onClick={() => void load()}
+            onClick={() => void reload()}
             disabled={refreshing || loading}
             title="Refresh"
             aria-label="Refresh"
@@ -528,12 +544,12 @@ export default function FollowUpsManagementScreen() {
           <AlertCircle size={40} className="mb-3 text-red-400" />
           <p className="text-base font-semibold text-foreground">Could not load follow-ups</p>
           <p className="mt-1 max-w-md text-sm text-muted-foreground">{error}</p>
-          <button type="button" onClick={() => void load()} className="btn-secondary mt-4 flex items-center gap-1.5 text-sm">
+          <button type="button" onClick={() => void reload()} className="btn-secondary mt-4 flex items-center gap-1.5 text-sm">
             <RotateCcw size={14} /> Retry
           </button>
         </div>
       ) : view === 'queue' && tab !== 'done' ? (
-        <FollowUpCockpit items={rows} onChanged={load} onOpenLead={openLead} onEdit={(fu) => setEditTarget(fu)} />
+        <FollowUpCockpit items={rows} onChanged={reload} onOpenLead={openLead} onEdit={(fu) => setEditTarget(fu)} />
       ) : (
         <>
           {/* Bulk bar */}
@@ -690,7 +706,7 @@ export default function FollowUpsManagementScreen() {
         </div>
       </Modal>
 
-      {drawerLeadId && <FollowUpLeadDrawer leadId={drawerLeadId} onClose={closeDrawer} onChanged={load} />}
+      {drawerLeadId && <FollowUpLeadDrawer leadId={drawerLeadId} onClose={closeDrawer} onChanged={reload} />}
     </div>
   );
 }
