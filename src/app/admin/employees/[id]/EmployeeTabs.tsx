@@ -456,7 +456,7 @@ export function NotesTabC({ employeeId, from, to }: { employeeId: string; from: 
 }
 
 /* ───────────────────────────── LEADS ───────────────────────────── */
-export function LeadsTabC({ rows }: { rows: any[] }) {
+export function LeadsTabC({ rows, totalAssigned }: { rows: any[]; totalAssigned?: number }) {
   const [stage, setStage] = useState('all');
   const [q, setQ] = useState('');
   const stages = useMemo(() => {
@@ -478,7 +478,7 @@ export function LeadsTabC({ rows }: { rows: any[] }) {
 
   if (!rows.length) return <Empty icon={<Users size={22} className="text-muted-foreground" />} title="No leads" description="No leads associated with this employee." />;
   return (
-    <Section title="Leads" subtitle={`Latest ${rows.length} leads created by or assigned to this employee.`}>
+    <Section title="Leads" subtitle={totalAssigned !== undefined && totalAssigned > rows.length ? `Latest ${rows.length} of ${totalAssigned} leads assigned to this employee.` : `${rows.length} leads created by or assigned to this employee.`}>
       <Toolbar>
         <div className="flex max-w-full flex-wrap gap-1.5">
           <Chips

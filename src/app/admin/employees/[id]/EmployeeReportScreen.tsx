@@ -48,6 +48,7 @@ interface Summary {
   hours_worked: number;
   active_hours_label: string;
   actions: number;
+  actions_basis?: 'calls' | 'notes';
   notes?: number;
   status_updates?: number;
   answered_calls?: number;
@@ -203,6 +204,7 @@ export default function EmployeeReportScreen({ employeeId }: { employeeId: strin
       ['Active hours', s.active_hours_label],
       ['Leads created', s.leads_created],
       ['Total actions', s.actions],
+      ['Actions counted from', s.actions_basis === 'calls' ? 'calls' : 'written notes'],
       ['Notes', s.notes ?? 0],
       ['Stage changes', s.status_updates ?? 0],
       ['Leads assigned', s.leads_assigned],
@@ -395,7 +397,7 @@ export default function EmployeeReportScreen({ employeeId }: { employeeId: strin
                 sub={`of ${data.summary.leads_owned_total ?? 0} leads he owns`}
               />
               <StatCard icon={<Bell size={14} />} label="Follow-ups" value={data.summary.followups} sub={`${data.summary.followups_completed} done`} />
-              <StatCard icon={<Clock size={14} />} label="Total actions" value={data.summary.actions} sub={`${data.summary.notes ?? 0} notes · ${data.summary.status_updates ?? 0} stage changes · ${data.summary.calls} calls`} />
+              <StatCard icon={<Clock size={14} />} label="Total actions" value={data.summary.actions} sub={`Counted from ${data.summary.actions_basis === 'calls' ? 'calls' : 'written notes'} · ${data.summary.notes ?? 0} notes · ${data.summary.calls} calls · ${data.summary.status_updates ?? 0} stage changes`} />
               <StatCard icon={<Wallet size={14} />} label="Expenses" value={`${data.summary.expenses_total.toLocaleString()}`} />
               <StatCard
                 icon={<CheckCircle2 size={14} />}
@@ -459,7 +461,7 @@ export default function EmployeeReportScreen({ employeeId }: { employeeId: strin
           {tab === 'attendance' && <AttendanceTabC rows={data.attendance} />}
           {tab === 'calls' && <CallsTabC rows={data.calls} />}
           {tab === 'visits' && <VisitsTabC rows={data.visits} />}
-          {tab === 'leads' && <LeadsTabC rows={data.leads} />}
+          {tab === 'leads' && <LeadsTabC rows={data.leads} totalAssigned={data.summary.leads_assigned} />}
           {tab === 'followups' && <FollowupsTabC rows={data.followups} />}
           {tab === 'expenses' && <ExpensesTabC rows={data.expenses} />}
         </>

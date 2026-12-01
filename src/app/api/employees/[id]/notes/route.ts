@@ -10,6 +10,7 @@ import {
   zodMessage,
 } from '@/lib/leadWork';
 import { parseCommentBody } from '@/lib/leadNotes';
+import { cairoBound } from '@/lib/cairoTime';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,27 +33,36 @@ export async function GET(request: Request, { params }: Ctx) {
   const q = rangeQuerySchema.safeParse(Object.fromEntries(new URL(request.url).searchParams));
   if (!q.success) return NextResponse.json({ error: zodMessage(q.error) }, { status: 400 });
 
+  // Cairo-day bounds, and EVERY comment of the period (the API returns at most 1,000 rows per request, so page through).
+  const lo = q.data.from ? cairoBound(q.data.from, false) : null;
+  const hi = q.data.to ? cairoBound(q.data.to, true) : null;
   let notesQ = ctx.db
     .from('lead_notes')
     .select('id, lead_id, call_id, author_id, body, created_at, updated_at')
     .eq('author_id', employeeId.data)
     .order('created_at', { ascending: false })
-    .limit(200);
-  let commentsQ = ctx.db
-    .from('lead_comments')
-    .select('id, lead_id, user_id, body, created_at')
-    .eq('user_id', employeeId.data)
-    .order('created_at', { ascending: false })
-    .limit(500);
-  if (q.data.from) {
-    notesQ = notesQ.gte('created_at', `${q.data.from}T00:00:00`);
-    commentsQ = commentsQ.gte('created_at', `${q.data.from}T00:00:00`);
-  }
-  if (q.data.to) {
-    notesQ = notesQ.lte('created_at', `${q.data.to}T23:59:59.999`);
-    commentsQ = commentsQ.lte('created_at', `${q.data.to}T23:59:59.999`);
-  }
-  const [{ data: noteRows, error }, { data: commentRows, error: cErr }] = await Promise.all([notesQ, commentsQ]);
+    .limit(1000);
+  if (lo) notesQ = notesQ.gte('created_at', lo);
+  if (hi) notesQ = notesQ.lte('created_at', hi);
+  const fetchComments = async () => {
+    const all: any[] = [];
+    for (let off = 0; off < 6000; off += 1000) {
+      let cq = ctx.db
+        .from('lead_comments')
+        .select('id, lead_id, user_id, body, created_at')
+        .eq('user_id', employeeId.data)
+        .order('created_at', { ascending: false })
+        .range(off, off + 999);
+      if (lo) cq = cq.gte('created_at', lo);
+      if (hi) cq = cq.lte('created_at', hi);
+      const { data, error: e } = await cq;
+      if (e) return { data: null, error: e };
+      all.push(...((data || []) as any[]));
+      if (!data || data.length < 1000) break;
+    }
+    return { data: all, error: null };
+  };
+  const [{ data: noteRows, error }, { data: commentRows, error: cErr }] = await Promise.all([notesQ, fetchComments()]);
   if (error) return dbError(error);
   if (cErr) return dbError(cErr);
 
@@ -84,8 +94,8 @@ export async function GET(request: Request, { params }: Ctx) {
       .eq('actor_id', employeeId.data)
       .eq('type', 'stage')
       .in('lead_id', uniq.slice(i, i + 100));
-    if (q.data.from) evQ = evQ.gte('created_at', `${q.data.from}T00:00:00`);
-    if (q.data.to) evQ = evQ.lte('created_at', `${q.data.to}T23:59:59.999`);
+    if (lo) evQ = evQ.gte('created_at', lo);
+    if (hi) evQ = evQ.lte('created_at', hi);
     const { data } = await evQ;
     for (const e of (data || []) as any[]) stageEvents.push({ lead_id: e.lead_id, old_value: e.old_value, new_value: e.new_value, t: Date.parse(e.created_at) });
   }

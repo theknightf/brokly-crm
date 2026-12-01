@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient as createServerClient } from '@/lib/supabase/server';
 import { isAdminRole } from '@/lib/roles';
+import { cairoBound } from '@/lib/cairoTime';
 
 export const dynamic = 'force-dynamic';
 
@@ -72,15 +73,34 @@ export async function GET(
     const toParam = url.searchParams.get('to') || '';
     const from = /^\d{4}-\d{2}-\d{2}$/.test(fromParam) ? fromParam : fallbackFrom;
     const to = /^\d{4}-\d{2}-\d{2}$/.test(toParam) ? toParam : fallbackTo;
-    const startISO = `${from}T00:00:00`;
-    const endISO = `${to}T23:59:59.999`;
+    const startISO = cairoBound(from, false);
+    const endISO = cairoBound(to, true);
     const todayStr = new Date().toISOString().slice(0, 10);
+
+    // Calls of the period, ALL of them (up to 5,000): one request is capped at 1,000 rows by the API.
+    const fetchCalls = async () => {
+      const all: any[] = [];
+      for (let off = 0; off < 5000; off += 1000) {
+        const { data, error: e } = await supabase
+          .from('call_logs')
+          .select('*')
+          .eq('user_id', employeeId)
+          .gte('created_at', startISO)
+          .lte('created_at', endISO)
+          .order('created_at', { ascending: false })
+          .range(off, off + 999);
+        if (e) return { data: null, error: e };
+        all.push(...((data || []) as any[]));
+        if (!data || data.length < 1000) break;
+      }
+      return { data: all, error: null };
+    };
 
     const [{ data: employee }, attendanceRes, leadsRes, callsRes, followRes, visitsRes, expensesRes, activityRes, dailyRes, eventsRes, auditRes, evalRes] =
       await Promise.all([
         supabase
           .from('user_profiles')
-          .select('id, full_name, email, role, phone, is_active, created_at')
+          .select('id, full_name, email, role, phone, is_active, created_at, actions_from_calls')
           .eq('id', employeeId)
           .maybeSingle(),
         supabase
@@ -96,14 +116,7 @@ export async function GET(
           .or(`created_by.eq.${employeeId},assigned_to.eq.${employeeId}`)
           .order('created_at', { ascending: false })
           .limit(500),
-        supabase
-          .from('call_logs')
-          .select('*')
-          .eq('user_id', employeeId)
-          .gte('created_at', startISO)
-          .lte('created_at', endISO)
-          .order('created_at', { ascending: false })
-          .limit(500),
+        fetchCalls(),
         supabase
           .from('follow_ups')
           .select('*')
@@ -222,6 +235,7 @@ export async function GET(
     // fetched-rows fallback.
     let exactCallSeconds: number | null = null;
     let notesCount = 0;
+    let actionsFromCalls = false;
     let statusUpdatesCount = 0;
     let answeredCallsCount = 0;
     try {
@@ -237,6 +251,7 @@ export async function GET(
         emailCount = n((st as any).emails);
         exactCallSeconds = n((st as any).call_seconds);
         notesCount = n((st as any).notes);
+        actionsFromCalls = Boolean((st as any).actions_from_calls);
         statusUpdatesCount = n((st as any).status_updates);
         answeredCallsCount = n((st as any).answered_calls);
         totalFollowups = n((st as any).followups);
@@ -404,6 +419,7 @@ export async function GET(
         hours_worked: Math.round(hoursWorked * 100) / 100,
         active_hours_label: fmtDur(activeSeconds),
         actions,
+        actions_basis: actionsFromCalls ? 'calls' : 'notes',
         notes: notesCount,
         status_updates: statusUpdatesCount,
         answered_calls: answeredCallsCount,
