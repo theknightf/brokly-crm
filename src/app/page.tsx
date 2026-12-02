@@ -8,19 +8,11 @@ import { isAdminRole, TEAM_LEAD_ROLE } from '@/lib/roles';
 import { usePwaAgentRestriction } from '@/hooks/usePwaAgentRestriction';
 const PwaAgentHome = dynamic(() => import('./components/PwaAgentHome'));
 const DashboardHeader = dynamic(() => import('./components/DashboardHeader'));
-const KPIBentoGrid = dynamic(() => import('./components/KPIBentoGrid'));
-const DashboardKpis = dynamic(() => import('./components/DashboardKpis'));
-const MyTargetsTasks = dynamic(() => import('./components/MyTargetsTasks'));
-const DashboardCharts = dynamic(() => import('./components/DashboardCharts'));
-const SalesFollowUpsWidget = dynamic(() => import('./components/SalesFollowUpsWidget'));
-const RecentActivity = dynamic(() => import('./components/RecentActivity'));
 const OwnerDashboard = dynamic(() => import('./components/OwnerDashboard'));
-const GettingStarted = dynamic(() => import('./components/GettingStarted'));
 const OwnerHome = dynamic(() => import('./components/OwnerHome'));
-const DailyLeaderboard = dynamic(() => import('./components/DailyLeaderboard'));
 const TeamOverview = dynamic(() => import('./components/TeamOverview'));
+const MyWorkDashboard = dynamic(() => import('./components/my-work/MyWorkDashboard'));
 const AgentDashboard = dynamic(() => import('./components/agent-home/AgentDashboard'));
-const AttendanceSelfCard = dynamic(() => import('@/components/AttendanceSelfCard'));
 
 function DashboardSkeleton() {
   return (
@@ -44,24 +36,24 @@ function DashboardSkeleton() {
   );
 }
 
-function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <section aria-label={title} className="flex flex-col gap-3">
-      <div className="flex items-baseline gap-3 border-b border-black/5 pb-2 dark:border-white/5">
-        <h2 className="text-base font-semibold text-foreground">{title}</h2>
-        {hint && <p className="truncate text-xs text-muted-foreground">{hint}</p>}
-      </div>
-      {children}
-    </section>
-  );
-}
-
 export default function DashboardPage() {
   const { profile, loading, user } = useAuth();
   const pwaAgent = usePwaAgentRestriction();
   const [refreshKey, setRefreshKey] = React.useState(0);
   const [refreshing, setRefreshing] = React.useState(false);
   const [tab, setTab] = React.useState<'team' | 'mine'>('team');
+  // The view lives in the address bar (?scope=mine), so a refresh or a shared link opens the same tab.
+  React.useEffect(() => {
+    const s = new URLSearchParams(window.location.search).get('scope');
+    if (s === 'mine' || s === 'team') setTab(s);
+  }, []);
+  const changeTab = (k: 'team' | 'mine') => {
+    setTab(k);
+    const url = new URL(window.location.href);
+    if (k === 'team') url.searchParams.delete('scope');
+    else url.searchParams.set('scope', k);
+    window.history.replaceState({}, '', url.toString());
+  };
   const refresh = () => {
     setRefreshing(true);
     setRefreshKey((k) => k + 1);
@@ -126,7 +118,7 @@ export default function DashboardPage() {
                 type="button"
                 role="tab"
                 aria-selected={tab === k}
-                onClick={() => setTab(k)}
+                onClick={() => changeTab(k)}
                 className={`h-9 flex-1 rounded-lg px-5 text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-lime-400 sm:flex-none ${
                   tab === k
                     ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-white'
@@ -142,46 +134,7 @@ export default function DashboardPage() {
         {isTeamLeader && tab === 'team' ? (
           <TeamOverview key={`team-${refreshKey}`} showEmpty />
         ) : (
-        <>
-
-        <Section title="Today" hint="Check in and work your follow-ups">
-          <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-            <div className="order-1 xl:order-2 min-w-0">
-              <AttendanceSelfCard />
-            </div>
-            <div className="order-2 xl:order-1 xl:col-span-2 min-w-0">
-              <SalesFollowUpsWidget key={`fu-${refreshKey}`} />
-            </div>
-          </div>
-        </Section>
-
-        <Section title="Performance" hint="Your numbers, targets and tasks">
-          <div className="flex flex-col gap-4">
-            <DashboardKpis key={`kpi-${refreshKey}`} />
-            <MyTargetsTasks key={`tt-${refreshKey}`} />
-          </div>
-        </Section>
-
-        <Section title="Pipeline" hint="Leads by stage — tap a stage to open it">
-          <KPIBentoGrid key={`stages-${refreshKey}`} />
-        </Section>
-
-        <Section title="Team" hint="Today's leaderboard and recent activity">
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-            <DailyLeaderboard key={`lb-${refreshKey}`} />
-            <div className="hidden lg:block">
-              <RecentActivity key={`ra-${refreshKey}`} />
-            </div>
-          </div>
-        </Section>
-
-        <Section title="Insights" hint="Trends and getting started">
-          <div className="flex flex-col gap-4">
-            <DashboardCharts key={`charts-${refreshKey}`} />
-            <GettingStarted />
-          </div>
-        </Section>
-        </>
+          <MyWorkDashboard key={`mine-${refreshKey}`} />
         )}
       </div>
     </AppLayout>
