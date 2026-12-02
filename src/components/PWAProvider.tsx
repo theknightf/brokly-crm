@@ -54,6 +54,58 @@ export function PWAProvider() {
         .catch(() => {});
     }
 
+    // An installed app can stay open for days on a phone and keep running an OLD version: the service worker updates in the
+    // background, but the page already on screen never reloads. So: whenever the app comes back to the foreground (and every
+    // 10 minutes while it is open) ask the server which build is live. If it is newer, reload ONCE, but only when that cannot
+    // lose work (nothing is being typed and no popup / dialog is open, e.g. the post-call popup). Otherwise offer a Refresh.
+    const mine = process.env.NEXT_PUBLIC_BUILD_ID || 'dev';
+    let buildTimer: ReturnType<typeof setInterval> | undefined;
+    let buildToast = false;
+    const busy = () => {
+      const a = document.activeElement as HTMLElement | null;
+      const typing = !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || a.isContentEditable);
+      return typing || document.body.classList.contains('modal-open') || !!document.querySelector('[role="dialog"]');
+    };
+    const checkBuild = async (reloadIfSafe: boolean) => {
+      if (mine === 'dev' || process.env.NODE_ENV !== 'production') return;
+      try {
+        const res = await fetch('/api/app-version', { cache: 'no-store' });
+        if (!res.ok) return;
+        const live = String((await res.json())?.build || '');
+        if (!live || live === 'dev' || live === mine) return;
+        const key = `brokly:reloaded:${live}`;
+        let already = false;
+        try {
+          already = sessionStorage.getItem(key) === '1';
+        } catch {}
+        if (reloadIfSafe && !already && !busy()) {
+          try {
+            sessionStorage.setItem(key, '1');
+          } catch {}
+          window.location.reload();
+          return;
+        }
+        if (!buildToast) {
+          buildToast = true;
+          toast('A new version is ready', {
+            description: 'Tap Refresh to update the app.',
+            duration: Infinity,
+            action: { label: 'Refresh', onClick: () => window.location.reload() },
+          });
+        }
+      } catch {
+        /* offline: try again later */
+      }
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void checkBuild(true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    void checkBuild(true);
+    buildTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') void checkBuild(false);
+    }, 10 * 60 * 1000);
+
     // Hook the Android/Chromium install prompt
     const onBeforeInstall = (e: Event) => {
       e.preventDefault();
@@ -83,6 +135,8 @@ export function PWAProvider() {
     document.documentElement.classList.toggle('is-standalone', isStandalone);
 
     return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      if (buildTimer) clearInterval(buildTimer);
       window.removeEventListener('beforeinstallprompt', onBeforeInstall);
       window.removeEventListener('appinstalled', onInstalled);
     };

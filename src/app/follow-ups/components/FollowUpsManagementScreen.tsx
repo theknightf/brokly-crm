@@ -27,6 +27,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { usePwaAgentRestriction } from '@/hooks/usePwaAgentRestriction';
 import { useFollowUpSync } from '@/hooks/useFollowUpSync';
 import { followUpsService } from '@/lib/services/crmService';
+import PostCallOutcomeModal from '@/app/leads-management/components/PostCallOutcomeModal';
 import FollowUpForm from './FollowUpForm';
 import FollowUpCockpit from './FollowUpCockpit';
 import FollowUpLeadDrawer from './FollowUpLeadDrawer';
@@ -136,6 +137,31 @@ export default function FollowUpsManagementScreen() {
   const [editTarget, setEditTarget] = useState<FollowUp | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<FollowUp[] | null>(null);
   const loadedOnce = useRef(false);
+  // Call button -> the same post-call popup as the Leads page, then the phone dialer.
+  const [callFu, setCallFu] = useState<FollowUp | null>(null);
+  const startCall = useCallback((fu: FollowUp) => {
+    const phone = fu.leadPhone || fu.contactPhone || '';
+    setCallFu(fu);
+    const tel = phone.replace(/[^0-9+,]/g, '');
+    if (tel) {
+      // let React paint the popup before the OS dialer takes the screen
+      setTimeout(() => {
+        window.location.href = `tel:${tel}`;
+      }, 80);
+    }
+  }, []);
+  const callLead = useMemo(
+    () =>
+      callFu && callFu.leadId
+        ? ({
+            id: callFu.leadId,
+            name: callFu.contactName,
+            phone: callFu.leadPhone || callFu.contactPhone || '',
+            status: callFu.leadStatus || '',
+          } as any)
+        : null,
+    [callFu]
+  );
   const inflight = useRef<Promise<void> | null>(null);
   const lastLoadAt = useRef(0);
 
@@ -549,7 +575,7 @@ export default function FollowUpsManagementScreen() {
           </button>
         </div>
       ) : view === 'queue' && tab !== 'done' ? (
-        <FollowUpCockpit items={rows} onChanged={reload} onOpenLead={openLead} onEdit={(fu) => setEditTarget(fu)} />
+        <FollowUpCockpit items={rows} onChanged={reload} onOpenLead={openLead} onEdit={(fu) => setEditTarget(fu)} onCall={startCall} />
       ) : (
         <>
           {/* Bulk bar */}
@@ -631,6 +657,7 @@ export default function FollowUpsManagementScreen() {
                     onTomorrow={() => act('Moved to tomorrow', [fu], (x) => rescheduleFollowUp(x, addDays(today, 1), x.dueTime || '10:00'))}
                     onEdit={() => setEditTarget(fu)}
                     onDelete={() => setDeleteTargets([fu])}
+                    onCall={() => startCall(fu)}
                   />
                 ))}
               </ul>
@@ -647,6 +674,18 @@ export default function FollowUpsManagementScreen() {
           )}
         </>
       )}
+
+      <PostCallOutcomeModal
+        lead={callLead}
+        open={!!callLead}
+        onClose={() => setCallFu(null)}
+        onSaved={(lead) => {
+          // the follow-up leaves (or is rescheduled): hide it now, then refresh once the server has saved
+          setItems((prev) => prev.filter((f) => f.leadId !== lead.id));
+          setCallFu(null);
+          setTimeout(() => void reload(), 2500);
+        }}
+      />
 
       {/* Add / edit */}
       <Modal
@@ -724,6 +763,7 @@ function Row({
   onTomorrow,
   onEdit,
   onDelete,
+  onCall,
 }: {
   fu: FollowUp;
   today: string;
@@ -736,6 +776,7 @@ function Row({
   onTomorrow: () => void;
   onEdit: () => void;
   onDelete: () => void;
+  onCall: () => void;
 }) {
   const d = day(fu.dueDate);
   const open = isOpen(fu);
@@ -762,9 +803,15 @@ function Row({
         )}
         <span className="block truncate text-xs text-muted-foreground">
           {phone ? (
-            <a href={`tel:${phone}`} className="hover:text-primary">
-              {phone}
-            </a>
+            fu.leadId ? (
+              <button type="button" onClick={onCall} className="hover:text-primary" aria-label={`Call ${fu.contactName}`}>
+                {phone}
+              </button>
+            ) : (
+              <a href={`tel:${phone}`} className="hover:text-primary">
+                {phone}
+              </a>
+            )
           ) : (
             '—'
           )}

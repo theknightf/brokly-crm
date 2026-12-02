@@ -211,9 +211,11 @@ interface Props {
   onChanged: () => void | Promise<void>;
   onOpenLead: (leadId: string) => void;
   onEdit: (fu: FollowUp) => void;
+  /** Call button: opens the post-call popup and dials (the page owns the popup). */
+  onCall?: (fu: FollowUp) => void;
 }
 
-export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit }: Props) {
+export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit, onCall }: Props) {
   const today = cairoToday();
   const [quick, setQuick] = useState<QuickFilter>('all');
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -458,6 +460,7 @@ export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit }
                   onDone={() => doComplete([fu])}
                   onOpenLead={onOpenLead}
                   onEdit={onEdit}
+                  onCall={onCall}
                 />
               ))}
             </div>
@@ -507,6 +510,7 @@ function Card({
   onDone,
   onOpenLead,
   onEdit,
+  onCall,
 }: {
   fu: FollowUp;
   sig: Signal;
@@ -518,6 +522,7 @@ function Card({
   onDone: () => void;
   onOpenLead: (id: string) => void;
   onEdit: (fu: FollowUp) => void;
+  onCall?: (fu: FollowUp) => void;
 }) {
   const late = sig.daysOverdue > 0;
   const heat = HEAT_META[sig.heat];
@@ -632,7 +637,17 @@ function Card({
             <HealthMeter health={sig.health} touchDays={sig.touchDays} />
           </div>
           <div className="flex items-center gap-1" role="group" aria-label="Actions">
-            {phone && (
+            {phone && (onCall && fu.leadId ? (
+              <button
+                type="button"
+                onClick={() => onCall(fu)}
+                title="Call"
+                aria-label={`Call ${fu.contactName}`}
+                className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary text-primary-foreground transition hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Phone size={15} />
+              </button>
+            ) : (
               <a
                 href={`tel:${phone}`}
                 title="Call"
@@ -641,7 +656,7 @@ function Card({
               >
                 <Phone size={15} />
               </a>
-            )}
+            ))}
             <button
               type="button"
               onClick={() => onDrawer('message')}
