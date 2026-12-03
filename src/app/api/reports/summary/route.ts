@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { fetchAllRows } from '@/lib/supabase/fetchAllRows';
 import { isAdminRole } from '@/lib/roles';
 
 export const dynamic = 'force-dynamic';
@@ -52,22 +53,30 @@ export async function GET(request: Request) {
 
   const [leadsRes, followUpsRes, customersRes, teamRes, callsRes, membershipsRes, teamsRes, expensesRes, ratingsRes, profilesRes] =
     await Promise.all([
-      supabase
-        .from('leads')
-        .select(
-          'crm_status, lead_status, source, property_type, budget_max, created_at, agent, assigned_to, created_by'
-        ),
-      supabase
-        .from('follow_ups')
-        .select('follow_up_status, follow_up_type, priority, due_date, created_at'),
-      supabase.from('leads').select('budget_max, created_at').eq('lead_status', 'Won'),
+      fetchAllRows((a, b) =>
+        supabase
+          .from('leads')
+          .select('crm_status, lead_status, source, property_type, budget_max, created_at, agent, assigned_to, created_by')
+          .order('id')
+          .range(a, b)
+      ),
+      fetchAllRows((a, b) =>
+        supabase.from('follow_ups').select('follow_up_status, follow_up_type, priority, due_date, created_at').order('id').range(a, b)
+      ),
+      fetchAllRows((a, b) =>
+        supabase.from('leads').select('budget_max, created_at').eq('lead_status', 'Won').order('id').range(a, b)
+      ),
       supabase
         .from('team_members')
         .select('name, closed_deals, assigned_leads, total_revenue, conversion_rate')
         .eq('member_status', 'Active'),
-      supabase
-        .from('call_logs')
-        .select('user_id, channel, duration_seconds, outcome, direction, created_at'),
+      fetchAllRows((a, b) =>
+        supabase
+          .from('call_logs')
+          .select('user_id, channel, duration_seconds, outcome, direction, created_at')
+          .order('id')
+          .range(a, b)
+      ),
       supabase.from('team_memberships').select('team_id, user_id, is_leader'),
       supabase.from('teams').select('id, name, leader_id, description'),
       supabase.from('expenses').select('created_by, amount, expense_date'),

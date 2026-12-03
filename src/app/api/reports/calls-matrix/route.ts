@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { fetchAllRows } from '@/lib/supabase/fetchAllRows';
 import { ALL_STATUSES } from '@/lib/ui';
 
 export const dynamic = 'force-dynamic';
@@ -42,12 +43,12 @@ export async function GET(request: Request) {
 
   // Fetch leads with all filter-relevant columns + profiles/teams for team derivation
   const [leadsRes, profilesRes, teamsRes, membershipsRes, callsRes, activityRes] = await Promise.all([
-    supabase.from('leads').select('id, crm_status, lead_status, source, project, team, created_at, assigned_to, created_by'),
+    fetchAllRows((a, b) => supabase.from('leads').select('id, crm_status, lead_status, source, project, team, created_at, assigned_to, created_by').order('id').range(a, b)),
     supabase.from('user_profiles').select('id, full_name, email, team_id'),
     supabase.from('teams').select('id, name, leader_id'),
     supabase.from('team_memberships').select('team_id, user_id, is_leader'),
-    supabase.from('call_logs').select('user_id, entity_id, channel, direction, duration_seconds, outcome, created_at'),
-    supabase.from('activity_log').select('user_id, action_type, meta, created_at'),
+    fetchAllRows((a, b) => supabase.from('call_logs').select('user_id, entity_id, channel, direction, duration_seconds, outcome, created_at').order('id').range(a, b)),
+    fetchAllRows((a, b) => supabase.from('activity_log').select('user_id, action_type, meta, created_at').order('id').range(a, b)),
   ]);
 
   if (leadsRes.error || profilesRes.error || teamsRes.error || membershipsRes.error || callsRes.error || activityRes.error) {

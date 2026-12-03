@@ -1,3 +1,4 @@
+import { fetchAllRows } from '@/lib/supabase/fetchAllRows';
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 
@@ -47,8 +48,8 @@ export async function GET(request: Request) {
   // Fetch needed data
   const [profilesRes, leadsRes, callsRes, kpiRes] = await Promise.all([
     supabase.from('user_profiles').select('id, full_name, email, role, avatar_url, team_id, is_active').eq('is_active', true).order('full_name'),
-    supabase.from('leads').select('id, crm_status, lead_status, assigned_to, created_by, created_at'),
-    supabase.from('call_logs').select('id, user_id, outcome, duration_seconds, is_valid, is_flagged, created_at, channel, direction'),
+    fetchAllRows((x, y) => supabase.from('leads').select('id, crm_status, lead_status, assigned_to, created_by, created_at').order('id').range(x, y)),
+    fetchAllRows((x, y) => supabase.from('call_logs').select('id, user_id, outcome, duration_seconds, is_valid, is_flagged, created_at, channel, direction').order('id').range(x, y)),
     supabase.from('kpi_targets').select('metric, target_value, target_role').eq('is_active', true),
   ]);
 
