@@ -1,10 +1,11 @@
 'use client';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, FileDown, ArrowUp, ArrowUpDown, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
 import { cairoDay, fmtDate, fmtDateTime } from '@/lib/cairoDate';
+import { exportSalesPerformancePdf } from '@/lib/salesPerformancePdf';
 import { StatusPill } from '@/components/ui/StatusPill';
 
 /**
@@ -141,6 +142,17 @@ export default function SalesPerformanceScreen() {
         </label>
         <button type="button" onClick={() => void load(from, to)} disabled={loading} className="btn-primary inline-flex h-11 items-center gap-2">
           {loading ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />} Apply
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (!sorted.length) return toast.error('Nothing to export');
+            if (!exportSalesPerformancePdf({ rows: sorted, from, to })) toast.error('Allow pop-ups to export the PDF');
+          }}
+          disabled={loading || rows.length === 0}
+          className="inline-flex h-11 items-center gap-2 rounded-xl border border-border bg-card px-4 text-sm font-semibold text-foreground hover:bg-muted disabled:opacity-50"
+        >
+          <FileDown size={16} /> PDF
         </button>
       </div>
 
