@@ -111,6 +111,12 @@ export default function LeadsToolbar({
       label: `${t(filters.dateField === 'assigned' ? 'leads.dateAssigned' : 'leads.dateCreated')}: ${filters.dateFrom || '…'} → ${filters.dateTo || '…'}`,
       onRemove: () => onChange({ ...filters, dateField: '', dateFrom: '', dateTo: '' }),
     });
+  if (filters.noteSearch)
+    chips.push({
+      key: 'noteSearch',
+      label: `${t('leads.noteSearch')}: ${filters.noteSearch}`,
+      onRemove: () => onChange({ ...filters, noteSearch: '' }),
+    });
   if (filters.action)
     chips.push({
       key: 'action',

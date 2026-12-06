@@ -308,6 +308,18 @@ export default function LeadsFilters({ filters, onChange, options }: LeadsFilter
         </div>
       </fieldset>
 
+      <div>
+        <label htmlFor="lf-note-search" className="text-xs font-medium text-muted-foreground">{t('leads.noteSearch')}</label>
+        <input
+          id="lf-note-search"
+          type="search"
+          value={filters.noteSearch || ''}
+          placeholder={t('leads.noteSearchPh')}
+          onChange={(e) => onChange({ ...filters, noteSearch: e.target.value })}
+          className="input-base h-11 text-sm"
+        />
+      </div>
+
       <SelectField
         id="lf-action"
         label={t('leads.actionType')}

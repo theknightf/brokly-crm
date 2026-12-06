@@ -425,6 +425,8 @@ export interface LeadQueryFilters {
   dateField?: '' | 'created' | 'assigned';
   dateFrom?: string;
   dateTo?: string;
+  /** Text to find inside the lead's notes / note entries / comments. */
+  noteSearch?: string;
 }
 
 async function applyLeadFilters(
@@ -456,6 +458,7 @@ async function applyLeadFilters(
     dateField = '',
     dateFrom = '',
     dateTo = '',
+    noteSearch = '',
   } = params || {};
 
   let actionTaken: '' | 'today' | 'no-action' = rawActionTaken;
@@ -531,6 +534,22 @@ async function applyLeadFilters(
   }
 
   query = applyLeadSearch(query, search);
+  if (noteSearch.trim().length >= 2) {
+    // Leads whose own notes, a note entry or a comment contain the text. IDs ride in the URL, so cap them.
+    const { data: noteIds } = await supabase.rpc('lead_ids_by_note', { p_q: noteSearch.trim() });
+    const ids: string[] = (Array.isArray(noteIds) ? noteIds : []).slice(0, 250);
+    if (!ids.length) {
+      return {
+        query,
+        isFilteredOut: true,
+        hasActionFilter: false,
+        useFallbackContacted: false,
+        fallbackSet: null,
+        calledSet: null,
+      };
+    }
+    query = query.in('id', ids);
+  }
   if (priority) query = query.eq('priority', priority);
   if (overdue) {
     // Same rule as everywhere else: a next action date before today (Cairo) on an open lead.
@@ -1311,7 +1330,7 @@ export const leadsService = {
     const needsPagedPath = Boolean(
       params.action || params.actionTaken || params.contacted || params.actionFrom || params.actionTo ||
         params.called || params.calledFrom || params.calledTo || params.assignedTo || params.overdue || params.priority ||
-        params.dateFrom || params.dateTo ||
+        params.dateFrom || params.dateTo || params.noteSearch ||
         (params.recentlyCalledIds && params.recentlyCalledIds.length)
     );
     if (!needsPagedPath) {
@@ -1532,6 +1551,7 @@ export const leadsService = {
     dateField?: '' | 'created' | 'assigned';
     dateFrom?: string;
     dateTo?: string;
+    noteSearch?: string;
   }) {
     const supabase = createClient();
     const {

@@ -78,6 +78,8 @@ export interface FilterState {
   dateField?: '' | 'created' | 'assigned';
   dateFrom?: string;
   dateTo?: string;
+  /** Text to find inside notes / note entries / comments. */
+  noteSearch?: string;
 }
 
 /**
@@ -221,6 +223,7 @@ export default function LeadsManagementScreen({
         dateField: p.get('dateField') === 'assigned' ? 'assigned' : p.get('dateFrom') || p.get('dateTo') ? 'created' : '',
         dateFrom: p.get('dateFrom') || '',
         dateTo: p.get('dateTo') || '',
+        noteSearch: p.get('noteSearch') || '',
       };
     }
   });
@@ -377,6 +380,7 @@ export default function LeadsManagementScreen({
         dateField: activeFilters.dateFrom || activeFilters.dateTo ? activeFilters.dateField || 'created' : undefined,
         dateFrom: activeFilters.dateFrom || undefined,
         dateTo: activeFilters.dateTo || undefined,
+        noteSearch: activeFilters.noteSearch || undefined,
         recentlyCalledIds: Array.from(recentlyCalledRef.current),
       });
       if (counts && typeof counts === 'object') {
@@ -426,6 +430,7 @@ export default function LeadsManagementScreen({
       ['dateField', filters.dateFrom || filters.dateTo ? filters.dateField || 'created' : ''],
       ['dateFrom', filters.dateFrom || ''],
       ['dateTo', filters.dateTo || ''],
+      ['noteSearch', filters.noteSearch || ''],
     ];
     for (const [k, v] of optionalParams) {
       if (v) url.searchParams.set(k, v);
@@ -538,6 +543,7 @@ export default function LeadsManagementScreen({
         dateField: activeFilters.dateFrom || activeFilters.dateTo ? activeFilters.dateField || 'created' : undefined,
         dateFrom: activeFilters.dateFrom || undefined,
         dateTo: activeFilters.dateTo || undefined,
+        noteSearch: activeFilters.noteSearch || undefined,
         sortKey: sortKeyRef.current,
         sortDir: sortDirRef.current,
         // Exclude leads that were optimistically removed after call logging
@@ -1590,6 +1596,7 @@ export default function LeadsManagementScreen({
       dateField: '',
       dateFrom: '',
       dateTo: '',
+      noteSearch: '',
     });
     setCurrentPage(1);
   };

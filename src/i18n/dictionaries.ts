@@ -389,6 +389,8 @@ export const dictionaries: Dict = {
   'leads.activity.noAction': { en: 'No action today', ar: 'لا يوجد إجراء اليوم' },
   'leads.activityRange': { en: 'Date range', ar: 'الفترة الزمنية' },
   'leads.dateFrom': { en: 'From', ar: 'من' },
+  'leads.noteSearch': { en: 'Search in notes', ar: 'بحث في النوت' },
+  'leads.noteSearchPh': { en: 'Text inside notes or comments…', ar: 'كلمة داخل النوت أو الكومنتات…' },
   'leads.dateTo': { en: 'To', ar: 'إلى' },
   'leads.dateFilter': { en: 'Lead date', ar: 'تاريخ العميل' },
   'leads.dateCreated': { en: 'Created', ar: 'تاريخ الإضافة' },
