@@ -1,60 +1,31 @@
 'use client';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlarmClock,
-  AlertCircle,
-  CalendarDays,
-  CheckCheck,
-  CheckCircle2,
-  Clock,
-  LayoutList,
-  Loader2,
-  Pencil,
-  Plus,
-  RefreshCw,
-  RotateCcw,
-  Search,
-  Sparkles,
-  Trash2,
-  Wrench,
-  X,
-} from 'lucide-react';
+import { Loader2, Plus, RefreshCw, Search, SlidersHorizontal } from 'lucide-react';
 import { toast } from 'sonner';
 
 import Modal from '@/components/ui/Modal';
 import { isAdminRole } from '@/lib/roles';
 import { useAuth } from '@/contexts/AuthContext';
+import { useLanguage } from '@/contexts/LanguageContext';
 import { usePwaAgentRestriction } from '@/hooks/usePwaAgentRestriction';
 import { useFollowUpSync } from '@/hooks/useFollowUpSync';
 import { followUpsService } from '@/lib/services/crmService';
+import { CARD, ErrorState, Segmented, Skeleton } from '@/app/components/team-home/ui';
 import PostCallOutcomeModal from '@/app/leads-management/components/PostCallOutcomeModal';
 import FollowUpForm from './FollowUpForm';
 import FollowUpCockpit from './FollowUpCockpit';
 import FollowUpLeadDrawer from './FollowUpLeadDrawer';
 import { ALL_FOLLOW_UP_TYPES, type FollowUp, type FollowUpPriority, type FollowUpType } from './mockFollowUps';
-import {
-  addDays,
-  cairoToday,
-  completeFollowUp,
-  deleteFollowUp,
-  isOpen,
-  reopenFollowUp,
-  rescheduleFollowUp,
-  runMany,
-  saveFollowUp,
-} from './followUpOps';
+import { cairoToday, deleteFollowUp, isOpen, reopenFollowUp, runMany, saveFollowUp } from './followUpOps';
 
 /* ───────────────────────────────────────────────────────────────────────────
    Follow-ups page.
    - One data source (GET /api/follow-ups: only live follow-ups + history), refreshed silently in the background.
-   - Tabs split by time (Overdue / Today / Upcoming / All open / Done); filters apply first so every count matches.
-   - Two views of the same list: Queue (action cockpit, ordered by momentum) and Table (dense, bulk triage).
+   - Three tabs: To do (late + today), Upcoming, Done. Filters apply first so every count matches.
    - All writes go through followUpOps, which keeps the lead's follow-up date and the follow-up row in sync.
    ─────────────────────────────────────────────────────────────────────────── */
 
-type Tab = 'overdue' | 'today' | 'upcoming' | 'open' | 'done';
-type View = 'queue' | 'table';
-type Sort = 'due-asc' | 'due-desc' | 'priority';
+type Tab = 'todo' | 'upcoming' | 'done';
 
 interface Filters {
   q: string;
@@ -64,45 +35,22 @@ interface Filters {
   type: FollowUpType | '';
   from: string;
   to: string;
-  sort: Sort;
 }
 
-const EMPTY: Filters = { q: '', agent: '', stage: '', priority: '', type: '', from: '', to: '', sort: 'due-asc' };
-const TABS: Tab[] = ['overdue', 'today', 'upcoming', 'open', 'done'];
-const TAB_LABEL: Record<Tab, string> = {
-  overdue: 'Overdue',
-  today: 'Today',
-  upcoming: 'Upcoming',
-  open: 'All open',
-  done: 'Done',
-};
-const PRIORITY_RANK: Record<string, number> = { High: 0, Medium: 1, Low: 2 };
+const EMPTY: Filters = { q: '', agent: '', stage: '', priority: '', type: '', from: '', to: '' };
 const PAGE = 50; // render only a page of rows at a time: thousands of rows in the DOM is what made the page laggy
 
 const day = (s?: string | null) => (s || '').slice(0, 10);
 
-function fmtDate(d: string) {
-  if (!d) return '—';
-  const t = new Date(`${d}T00:00:00`);
-  return Number.isNaN(t.getTime()) ? '—' : t.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-}
-function fmtTime(t?: string | null) {
-  if (!t || !t.includes(':')) return '';
-  const [h, m] = t.split(':').map(Number);
-  if (Number.isNaN(h) || Number.isNaN(m)) return '';
-  return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`;
-}
-
-function readUrl(): { tab: Tab; view: View; filters: Filters; openNew: boolean } {
-  const out = { tab: 'overdue' as Tab, view: 'queue' as View, filters: { ...EMPTY }, openNew: false };
+function readUrl(): { tab: Tab; filters: Filters; openNew: boolean } {
+  const out = { tab: 'todo' as Tab, filters: { ...EMPTY }, openNew: false };
   if (typeof window === 'undefined') return out;
   const p = new URLSearchParams(window.location.search);
   const tab = p.get('tab');
-  // Older links used ?tab=all / ?tab=completed.
-  if (tab === 'all') out.tab = 'open';
-  else if (tab === 'completed') out.tab = 'done';
-  else if (TABS.includes(tab as Tab)) out.tab = tab as Tab;
-  if (p.get('view') === 'table') out.view = 'table';
+  // Older links: overdue / today / open / all -> To do; completed / done -> Done.
+  if (tab === 'overdue' || tab === 'today' || tab === 'open' || tab === 'all') out.tab = 'todo';
+  else if (tab === 'completed' || tab === 'done') out.tab = 'done';
+  else if (tab === 'upcoming') out.tab = 'upcoming';
   out.filters.q = p.get('q') || '';
   out.filters.agent = p.get('agent') || '';
   out.filters.stage = p.get('stage') || '';
@@ -110,13 +58,15 @@ function readUrl(): { tab: Tab; view: View; filters: Filters; openNew: boolean }
   return out;
 }
 
+const byDue = (a: FollowUp, b: FollowUp) =>
+  `${day(a.dueDate)} ${a.dueTime || ''}`.localeCompare(`${day(b.dueDate)} ${b.dueTime || ''}`);
+
 export default function FollowUpsManagementScreen() {
   const { user, profile } = useAuth();
+  const { t } = useLanguage();
   const isAdmin = isAdminRole((profile as any)?.role);
-  // Installed app + sales agent (the phone app's Workspace): only Late and Today.
+  // Installed app + sales agent (the phone app's Workspace): only the To do list.
   const pwaAgent = usePwaAgentRestriction();
-  const visibleTabs: Tab[] = pwaAgent ? ['overdue', 'today'] : TABS;
-  const tabLabel = (t: Tab) => (pwaAgent && t === 'overdue' ? 'Late' : TAB_LABEL[t]);
 
   const initial = useRef(readUrl());
   const [items, setItems] = useState<FollowUp[]>([]);
@@ -125,11 +75,10 @@ export default function FollowUpsManagementScreen() {
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>(initial.current.tab);
   useEffect(() => {
-    if (pwaAgent && tab !== 'overdue' && tab !== 'today') setTab('overdue');
+    if (pwaAgent && tab !== 'todo') setTab('todo');
   }, [pwaAgent, tab]);
-  const [view, setView] = useState<View>(initial.current.view);
   const [filters, setFilters] = useState<Filters>(initial.current.filters);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [limit, setLimit] = useState(PAGE);
   const [busy, setBusy] = useState(false);
   const [repairing, setRepairing] = useState(false);
@@ -203,23 +152,22 @@ export default function FollowUpsManagementScreen() {
   }, [load]);
   useFollowUpSync(load);
 
-  // Keep tab / view / main filters in the address bar (shareable, survives reload). Drop the one-shot ?new=1.
+  // Keep tab / main filters in the address bar (shareable, survives reload). Drop the one-shot ?new=1.
   useEffect(() => {
     const url = new URL(window.location.href);
     const set = (k: string, v: string, def = '') => (v && v !== def ? url.searchParams.set(k, v) : url.searchParams.delete(k));
-    set('tab', tab, 'overdue');
-    set('view', view, 'queue');
+    set('tab', tab, 'todo');
+    url.searchParams.delete('view');
     set('q', filters.q);
     set('agent', filters.agent);
     set('stage', filters.stage);
     url.searchParams.delete('new');
     window.history.replaceState({}, '', url.toString());
-  }, [tab, view, filters.q, filters.agent, filters.stage]);
+  }, [tab, filters.q, filters.agent, filters.stage]);
 
   useEffect(() => {
-    setSelected(new Set());
     setLimit(PAGE);
-  }, [tab, view, filters]);
+  }, [tab, filters]);
 
   const today = cairoToday();
 
@@ -244,44 +192,54 @@ export default function FollowUpsManagementScreen() {
     });
   }, [items, filters]);
 
-  const inTab = useCallback(
-    (f: FollowUp, t: Tab) => {
+  // 2) buckets + counts (all from `filtered`)
+  const buckets = useMemo(() => {
+    const late: FollowUp[] = [];
+    const todayList: FollowUp[] = [];
+    const upcoming: FollowUp[] = [];
+    const done: FollowUp[] = [];
+    for (const f of filtered) {
+      if (f.status === 'Completed') {
+        done.push(f);
+        continue;
+      }
+      if (!isOpen(f)) continue;
       const d = day(f.dueDate);
-      if (t === 'done') return f.status === 'Completed';
-      if (!isOpen(f)) return false;
-      if (t === 'overdue') return !!d && d < today;
-      if (t === 'today') return d === today;
-      if (t === 'upcoming') return !!d && d > today;
-      return true; // open
-    },
-    [today]
-  );
+      if (!d) continue;
+      if (d < today) late.push(f);
+      else if (d === today) todayList.push(f);
+      else upcoming.push(f);
+    }
+    late.sort(byDue);
+    todayList.sort(byDue);
+    upcoming.sort(byDue);
+    done.sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || '') || byDue(b, a));
+    return { late, today: todayList, upcoming, done };
+  }, [filtered, today]);
 
-  // 2) tab counts
-  const counts = useMemo(() => {
-    const c: Record<Tab, number> = { overdue: 0, today: 0, upcoming: 0, open: 0, done: 0 };
-    for (const f of filtered) for (const t of TABS) if (inTab(f, t)) c[t]++;
-    return c;
-  }, [filtered, inTab]);
+  const counts = {
+    late: buckets.late.length,
+    today: buckets.today.length,
+    upcoming: buckets.upcoming.length,
+    done: buckets.done.length,
+  };
+  const todoCount = counts.late + counts.today;
 
-  // 3) the tab's rows, sorted
+  // 3) the tab's rows (To do = late, then today)
   const rows = useMemo(() => {
-    const r = filtered.filter((f) => inTab(f, tab));
-    const byDue = (a: FollowUp, b: FollowUp) =>
-      `${day(a.dueDate)} ${a.dueTime || ''}`.localeCompare(`${day(b.dueDate)} ${b.dueTime || ''}`);
-    if (tab === 'done') return r.sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || '') || byDue(b, a));
-    if (filters.sort === 'due-desc') return r.sort((a, b) => byDue(b, a));
-    if (filters.sort === 'priority') return r.sort((a, b) => (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3) || byDue(a, b));
-    return r.sort(byDue);
-  }, [filtered, inTab, tab, filters.sort]);
+    if (tab === 'todo') return [...buckets.late, ...buckets.today];
+    return tab === 'upcoming' ? buckets.upcoming : buckets.done;
+  }, [tab, buckets]);
 
   const agentOptions = useMemo(() => Array.from(new Set(items.map((f) => f.agent).filter(Boolean) as string[])).sort(), [items]);
   const stageOptions = useMemo(() => Array.from(new Set(items.map((f) => f.leadStatus).filter(Boolean) as string[])).sort(), [items]);
   const activeFilters = [filters.agent, filters.stage, filters.priority, filters.type, filters.from, filters.to].filter(Boolean).length;
+  const hasFilters = activeFilters > 0 || !!filters.q.trim();
+  const clearFilters = useCallback(() => setFilters(EMPTY), []);
 
   // The lead opens in a side drawer on this page; the list keeps its scroll position and filters.
   const [drawerLeadId, setDrawerLeadId] = useState<string | null>(null);
-  const openLead = (leadId: string) => setDrawerLeadId(leadId);
+  const openLead = useCallback((leadId: string) => setDrawerLeadId(leadId), []);
   const closeDrawer = useCallback(() => setDrawerLeadId(null), []);
 
   /* ── actions ─────────────────────────────────────────────────────────── */
@@ -290,9 +248,8 @@ export default function FollowUpsManagementScreen() {
     setBusy(true);
     try {
       const { ok, failed } = await runMany(list, op);
-      if (ok) toast.success(list.length === 1 ? label : `${label}: ${ok}${failed ? ` (${failed} failed)` : ''}`);
-      if (!ok && failed) toast.error('Nothing was changed. Check your permission or connection.');
-      setSelected(new Set());
+      if (ok) toast.success(list.length === 1 ? label : `${label}: ${ok}${failed ? ` (${failed} ✗)` : ''}`);
+      if (!ok && failed) toast.error(t('fu.toast.failed'));
       await load(true);
     } finally {
       setBusy(false);
@@ -302,12 +259,12 @@ export default function FollowUpsManagementScreen() {
   const handleSave = async (fu: FollowUp) => {
     try {
       await saveFollowUp(fu, { existingId: editTarget?.id, userId: user?.id || '' });
-      toast.success(editTarget ? 'Follow-up updated' : 'Follow-up scheduled');
+      toast.success(editTarget ? t('fu.toast.updated') : t('fu.toast.saved'));
       setAddOpen(false);
       setEditTarget(null);
       await load(true);
     } catch (e: any) {
-      toast.error(e?.message || 'Could not save the follow-up');
+      toast.error(e?.message || t('fu.toast.failed'));
     }
   };
 
@@ -321,358 +278,200 @@ export default function FollowUpsManagementScreen() {
         body: JSON.stringify({ allMissing: true }),
       });
       const j = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(j?.error || 'Repair failed');
-      toast.success(`Repaired: ${j.created || 0} created, ${j.updated || 0} updated, ${j.cancelled || 0} cancelled`);
+      if (!res.ok) throw new Error(j?.error || t('fu.toast.failed'));
+      toast.success(`${t('fu.toast.done')}: +${j.created || 0} / ~${j.updated || 0} / -${j.cancelled || 0}`);
       await load(true);
     } catch (e: any) {
-      toast.error(e?.message || 'Repair failed');
+      toast.error(e?.message || t('fu.toast.failed'));
     } finally {
       setRepairing(false);
     }
   };
 
-  const selectedRows = rows.filter((r) => selected.has(r.id));
-  const toggle = (id: string) =>
-    setSelected((s) => {
-      const n = new Set(s);
-      if (n.has(id)) n.delete(id);
-      else n.add(id);
-      return n;
-    });
+  const onDelete = useCallback((fu: FollowUp) => setDeleteTargets([fu]), []);
+  const onReopen = (fu: FollowUp) => void act(t('fu.toast.reopened'), [fu], reopenFollowUp);
+  const onEdit = useCallback((fu: FollowUp) => setEditTarget(fu), []);
+  const showMore = useCallback(() => setLimit((l) => l + PAGE), []);
 
   /* ── render ──────────────────────────────────────────────────────────── */
-  const kpis: { tab: Tab; label: string; icon: React.ReactNode; tone: string }[] = [
-    { tab: 'overdue', label: 'Overdue', icon: <AlertCircle size={17} />, tone: 'text-red-500 bg-red-500/10' },
-    { tab: 'today', label: 'Due today', icon: <Clock size={17} />, tone: 'text-amber-600 bg-amber-500/10' },
-    { tab: 'upcoming', label: 'Upcoming', icon: <CalendarDays size={17} />, tone: 'text-sky-600 bg-sky-500/10' },
-    { tab: 'done', label: 'Done', icon: <CheckCircle2 size={17} />, tone: 'text-emerald-600 bg-emerald-500/10' },
+  const tabOptions: { value: Tab; label: React.ReactNode }[] = [
+    { value: 'todo', label: `${t('fu.tab.todo')} ${loading ? '' : todoCount}`.trim() },
+    { value: 'upcoming', label: `${t('fu.tab.upcoming')} ${loading ? '' : counts.upcoming}`.trim() },
+    { value: 'done', label: t('fu.tab.done') },
   ];
 
   return (
     <div className="space-y-4">
       {/* Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="page-title">Follow-ups</h1>
-          <p className="mt-0.5 text-sm text-muted-foreground">
-            {counts.overdue + counts.today} need action today · {fmtDate(today)}
-          </p>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="page-title">{t('followups.title')}</h1>
+          <p className="mt-0.5 text-sm text-muted-foreground">{t('fu.subtitle', { n: todoCount })}</p>
         </div>
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
             onClick={() => void reload()}
             disabled={refreshing || loading}
-            title="Refresh"
-            aria-label="Refresh"
+            title={t('fu.refresh')}
+            aria-label={t('fu.refresh')}
             className="btn-secondary flex h-9 w-9 items-center justify-center !p-0 disabled:opacity-60"
           >
             <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
           </button>
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={handleRepair}
-              disabled={repairing}
-              title="Rebuild missing reminders for leads that have a next action date"
-              className="btn-secondary flex items-center gap-1.5 text-sm disabled:opacity-50"
-            >
-              {repairing ? <Loader2 size={15} className="animate-spin" /> : <Wrench size={15} />}
-              <span className="hidden sm:inline">Repair</span>
-            </button>
+          <button type="button" onClick={() => setAddOpen(true)} className="btn-primary flex h-9 items-center gap-1.5 text-sm">
+            <Plus size={15} /> {t('fu.new')}
+          </button>
+        </div>
+      </div>
+
+      {/* Tabs */}
+      {!pwaAgent && (
+        <div className="flex flex-wrap items-center gap-3">
+          <Segmented value={tab} onChange={setTab} options={tabOptions} label={t('followups.title')} />
+          {refreshing && <span className="text-xs text-muted-foreground">{t('fu.updating')}</span>}
+        </div>
+      )}
+
+      {/* Search + filters */}
+      <div className="flex items-center gap-2">
+        <div className="relative flex-1">
+          <Search size={14} className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <input
+            className="input-base ps-8"
+            placeholder={t('fu.search')}
+            value={filters.q}
+            onChange={(e) => setFilters((p) => ({ ...p, q: e.target.value }))}
+            aria-label={t('fu.search')}
+          />
+        </div>
+        <button
+          type="button"
+          onClick={() => setFiltersOpen((o) => !o)}
+          aria-expanded={filtersOpen}
+          className="btn-secondary flex h-10 shrink-0 items-center gap-1.5 text-sm"
+        >
+          <SlidersHorizontal size={15} aria-hidden />
+          <span>{t('fu.filters')}</span>
+          {activeFilters > 0 && (
+            <span className="rounded-full bg-lime-500 px-1.5 text-[11px] font-bold tabular-nums text-zinc-950">{activeFilters}</span>
           )}
-          <button type="button" onClick={() => setAddOpen(true)} className="btn-primary flex items-center gap-1.5 text-sm">
-            <Plus size={15} /> Schedule
-          </button>
-        </div>
+        </button>
       </div>
 
-      {/* KPI cards = shortcuts to the tabs */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {kpis.filter((k) => !pwaAgent || k.tab === 'overdue' || k.tab === 'today').map((k) => (
-          <button
-            key={k.tab}
-            type="button"
-            onClick={() => setTab(k.tab)}
-            aria-pressed={tab === k.tab}
-            className={`card-base !p-4 flex items-center gap-3 text-start transition-colors hover:border-primary/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-              tab === k.tab ? 'border-primary ring-1 ring-primary/30' : ''
-            }`}
-          >
-            <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${k.tone}`}>{k.icon}</span>
-            <span>
-              <span className="block text-xl font-bold tabular-nums text-foreground">{loading ? '—' : counts[k.tab]}</span>
-              <span className="block text-xs text-muted-foreground">{pwaAgent && k.tab === 'overdue' ? 'Late' : k.label}</span>
-            </span>
-          </button>
-        ))}
-      </div>
-
-      {/* Tabs + view switch */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border">
-        <div className="-mb-px flex overflow-x-auto" role="tablist">
-          {visibleTabs.map((t) => (
-            <button
-              key={t}
-              role="tab"
-              aria-selected={tab === t}
-              onClick={() => setTab(t)}
-              className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2.5 text-sm font-medium transition-colors ${
-                tab === t ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              {tabLabel(t)}
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-xs font-semibold tabular-nums ${
-                  tab === t ? 'bg-primary text-primary-foreground' : t === 'overdue' && counts.overdue ? 'bg-red-500/15 text-red-600' : 'bg-muted text-muted-foreground'
-                }`}
-              >
-                {counts[t]}
-              </span>
-            </button>
-          ))}
-        </div>
-        {tab !== 'done' && (
-          <div className="mb-2 inline-flex rounded-lg border border-border p-0.5" role="group" aria-label="View">
-            {(
-              [
-                ['queue', 'Queue', <Sparkles key="q" size={13} />],
-                ['table', 'Table', <LayoutList key="t" size={13} />],
-              ] as [View, string, React.ReactNode][]
-            ).map(([v, label, icon]) => (
-              <button
-                key={v}
-                type="button"
-                aria-pressed={view === v}
-                onClick={() => setView(v)}
-                className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold ${
-                  view === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                {icon}
-                {label}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Filters */}
-      <div className="card-base !p-3">
-        <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-8">
-          <div className="relative col-span-2">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-            <input
-              className="input-base pl-8"
-              placeholder="Name, phone, project, note…"
-              value={filters.q}
-              onChange={(e) => setFilters((p) => ({ ...p, q: e.target.value }))}
-              aria-label="Search follow-ups"
-            />
-          </div>
-          <select className="input-base" value={filters.agent} onChange={(e) => setFilters((p) => ({ ...p, agent: e.target.value }))} aria-label="Agent">
-            <option value="">All agents</option>
-            {agentOptions.map((a) => (
-              <option key={a} value={a}>
-                {a}
-              </option>
-            ))}
-          </select>
-          <select className="input-base" value={filters.stage} onChange={(e) => setFilters((p) => ({ ...p, stage: e.target.value }))} aria-label="Lead stage">
-            <option value="">All stages</option>
-            {stageOptions.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-          <select
-            className="input-base"
-            value={filters.priority}
-            onChange={(e) => setFilters((p) => ({ ...p, priority: e.target.value as Filters['priority'] }))}
-            aria-label="Priority"
-          >
-            <option value="">All priorities</option>
-            <option value="High">High</option>
-            <option value="Medium">Medium</option>
-            <option value="Low">Low</option>
-          </select>
-          <select
-            className="input-base"
-            value={filters.type}
-            onChange={(e) => setFilters((p) => ({ ...p, type: e.target.value as Filters['type'] }))}
-            aria-label="Type"
-          >
-            <option value="">All types</option>
-            {ALL_FOLLOW_UP_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-          <input
-            type="date"
-            className="input-base"
-            value={filters.from}
-            max={filters.to || undefined}
-            onChange={(e) => setFilters((p) => ({ ...p, from: e.target.value }))}
-            aria-label="Next action date from"
-            title="Next action date from"
-          />
-          <input
-            type="date"
-            className="input-base"
-            value={filters.to}
-            min={filters.from || undefined}
-            onChange={(e) => setFilters((p) => ({ ...p, to: e.target.value }))}
-            aria-label="Next action date to"
-            title="Next action date to"
-          />
-        </div>
-        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <span className="tabular-nums">
-            {rows.length} {TAB_LABEL[tab].toLowerCase()}
-            {refreshing && ' · updating…'}
-          </span>
-          {tab !== 'done' && view === 'table' && (
-            <select
-              className="rounded-md border border-border bg-transparent px-2 py-1 text-xs"
-              value={filters.sort}
-              onChange={(e) => setFilters((p) => ({ ...p, sort: e.target.value as Sort }))}
-              aria-label="Sort"
-            >
-              <option value="due-asc">Next action: soonest</option>
-              <option value="due-desc">Next action: latest</option>
-              <option value="priority">Priority</option>
+      {filtersOpen && (
+        <div className={`${CARD} p-3`}>
+          <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
+            {agentOptions.length > 1 && (
+              <select className="input-base" value={filters.agent} onChange={(e) => setFilters((p) => ({ ...p, agent: e.target.value }))} aria-label={t('fu.f.agent')}>
+                <option value="">{t('fu.f.agent')}</option>
+                {agentOptions.map((a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                ))}
+              </select>
+            )}
+            <select className="input-base" value={filters.stage} onChange={(e) => setFilters((p) => ({ ...p, stage: e.target.value }))} aria-label={t('fu.f.stage')}>
+              <option value="">{t('fu.f.stage')}</option>
+              {stageOptions.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
             </select>
-          )}
-          {(activeFilters > 0 || filters.q) && (
-            <button
-              type="button"
-              onClick={() => setFilters({ ...EMPTY, sort: filters.sort })}
-              className="ms-auto inline-flex items-center gap-1 font-semibold text-primary hover:underline"
+            <select
+              className="input-base"
+              value={filters.type}
+              onChange={(e) => setFilters((p) => ({ ...p, type: e.target.value as Filters['type'] }))}
+              aria-label={t('fu.f.type')}
             >
-              <X size={12} /> Clear filters{activeFilters ? ` (${activeFilters})` : ''}
-            </button>
-          )}
+              <option value="">{t('fu.f.type')}</option>
+              {ALL_FOLLOW_UP_TYPES.map((ty) => (
+                <option key={ty} value={ty}>
+                  {ty}
+                </option>
+              ))}
+            </select>
+            <select
+              className="input-base"
+              value={filters.priority}
+              onChange={(e) => setFilters((p) => ({ ...p, priority: e.target.value as Filters['priority'] }))}
+              aria-label={t('fu.f.priority')}
+            >
+              <option value="">{t('fu.f.priority')}</option>
+              <option value="High">High</option>
+              <option value="Medium">Medium</option>
+              <option value="Low">Low</option>
+            </select>
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="shrink-0">{t('fu.f.from')}</span>
+              <input
+                type="date"
+                className="input-base"
+                value={filters.from}
+                max={filters.to || undefined}
+                onChange={(e) => setFilters((p) => ({ ...p, from: e.target.value }))}
+              />
+            </label>
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="shrink-0">{t('fu.f.to')}</span>
+              <input
+                type="date"
+                className="input-base"
+                value={filters.to}
+                min={filters.from || undefined}
+                onChange={(e) => setFilters((p) => ({ ...p, to: e.target.value }))}
+              />
+            </label>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
+            {hasFilters && (
+              <button type="button" onClick={clearFilters} className="font-semibold text-primary hover:underline">
+                {t('fu.clear')}
+              </button>
+            )}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={handleRepair}
+                disabled={repairing}
+                className="ms-auto inline-flex items-center gap-1.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
+              >
+                {repairing && <Loader2 size={12} className="animate-spin" />}
+                {t('fu.repair')}
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Content */}
       {loading ? (
         <div className="space-y-2" aria-busy="true">
           {Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className="card-base h-24 animate-pulse" />
+            <Skeleton key={i} className="h-[92px] rounded-[14px]" />
           ))}
         </div>
       ) : error ? (
-        <div className="card-base flex flex-col items-center justify-center py-16 text-center">
-          <AlertCircle size={40} className="mb-3 text-red-400" />
-          <p className="text-base font-semibold text-foreground">Could not load follow-ups</p>
-          <p className="mt-1 max-w-md text-sm text-muted-foreground">{error}</p>
-          <button type="button" onClick={() => void reload()} className="btn-secondary mt-4 flex items-center gap-1.5 text-sm">
-            <RotateCcw size={14} /> Retry
-          </button>
-        </div>
-      ) : view === 'queue' && tab !== 'done' ? (
-        <FollowUpCockpit items={rows} onChanged={reload} onOpenLead={openLead} onEdit={(fu) => setEditTarget(fu)} onCall={startCall} />
+        <ErrorState onRetry={() => void reload()} />
       ) : (
-        <>
-          {/* Bulk bar */}
-          {selectedRows.length > 0 && (
-            <div className="sticky top-2 z-20 flex flex-wrap items-center gap-2 rounded-xl border border-primary/40 bg-card/95 px-3 py-2 shadow-lg backdrop-blur">
-              <span className="text-sm font-semibold tabular-nums">{selectedRows.length} selected</span>
-              <span className="mx-1 h-4 w-px bg-border" />
-              {tab === 'done' ? (
-                <button disabled={busy} onClick={() => act('Reopened', selectedRows, reopenFollowUp)} className="btn-secondary !py-1.5 text-xs">
-                  Reopen
-                </button>
-              ) : (
-                <>
-                  <button disabled={busy} onClick={() => act('Done', selectedRows, completeFollowUp)} className="btn-primary !py-1.5 text-xs">
-                    Mark done
-                  </button>
-                  <button
-                    disabled={busy}
-                    onClick={() => act('Moved to tomorrow', selectedRows, (fu) => rescheduleFollowUp(fu, addDays(today, 1), fu.dueTime || '10:00'))}
-                    className="btn-secondary !py-1.5 text-xs"
-                  >
-                    Tomorrow
-                  </button>
-                  <button
-                    disabled={busy}
-                    onClick={() => act('Moved +3 days', selectedRows, (fu) => rescheduleFollowUp(fu, addDays(today, 3), fu.dueTime || '10:00'))}
-                    className="btn-secondary !py-1.5 text-xs"
-                  >
-                    +3 days
-                  </button>
-                </>
-              )}
-              <button disabled={busy} onClick={() => setDeleteTargets(selectedRows)} className="btn-secondary !py-1.5 text-xs text-red-600">
-                Delete
-              </button>
-              <button onClick={() => setSelected(new Set())} className="ms-auto text-xs text-muted-foreground hover:text-foreground">
-                Clear
-              </button>
-            </div>
-          )}
-
-          {rows.length === 0 ? (
-            <div className="card-base flex flex-col items-center justify-center py-16 text-center">
-              <CheckCheck size={40} className="mb-3 text-emerald-500 opacity-70" />
-              <p className="text-base font-semibold text-foreground">Nothing here</p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {activeFilters || filters.q ? 'No follow-up matches these filters.' : `No ${TAB_LABEL[tab].toLowerCase()} follow-ups.`}
-              </p>
-            </div>
-          ) : (
-            <div className="card-base overflow-hidden !p-0">
-              {/* header (desktop) */}
-              <div className="hidden grid-cols-[28px_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.1fr)_minmax(0,2fr)_150px] items-center gap-3 border-b border-border bg-muted/40 px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground lg:grid">
-                <input
-                  type="checkbox"
-                  aria-label="Select all shown"
-                  checked={selectedRows.length > 0 && selectedRows.length === Math.min(rows.length, limit)}
-                  onChange={(e) => setSelected(e.target.checked ? new Set(rows.slice(0, limit).map((r) => r.id)) : new Set())}
-                />
-                <span>Customer</span>
-                <span>Stage</span>
-                <span>Agent</span>
-                <span>Next action date</span>
-                <span>Notes</span>
-                <span className="text-end">Actions</span>
-              </div>
-              <ul className="divide-y divide-border">
-                {rows.slice(0, limit).map((fu) => (
-                  <Row
-                    key={fu.id}
-                    fu={fu}
-                    today={today}
-                    checked={selected.has(fu.id)}
-                    busy={busy}
-                    onCheck={() => toggle(fu.id)}
-                    onOpenLead={openLead}
-                    onDone={() => act('Done', [fu], completeFollowUp)}
-                    onReopen={() => act('Reopened', [fu], reopenFollowUp)}
-                    onTomorrow={() => act('Moved to tomorrow', [fu], (x) => rescheduleFollowUp(x, addDays(today, 1), x.dueTime || '10:00'))}
-                    onEdit={() => setEditTarget(fu)}
-                    onDelete={() => setDeleteTargets([fu])}
-                    onCall={() => startCall(fu)}
-                  />
-                ))}
-              </ul>
-              {rows.length > limit && (
-                <button
-                  type="button"
-                  onClick={() => setLimit((l) => l + PAGE)}
-                  className="w-full border-t border-border py-2.5 text-sm font-semibold text-primary hover:bg-muted/50"
-                >
-                  Show more ({rows.length - limit} left)
-                </button>
-              )}
-            </div>
-          )}
-        </>
+        <FollowUpCockpit
+          items={rows}
+          mode={tab}
+          today={today}
+          isAdmin={isAdmin}
+          limit={limit}
+          onShowMore={showMore}
+          onChanged={reload}
+          onOpenLead={openLead}
+          onEdit={onEdit}
+          onCall={startCall}
+          onDelete={onDelete}
+          onReopen={onReopen}
+          hasFilters={hasFilters}
+          onClearFilters={clearFilters}
+        />
       )}
 
       <PostCallOutcomeModal
@@ -694,7 +493,7 @@ export default function FollowUpsManagementScreen() {
           setAddOpen(false);
           setEditTarget(null);
         }}
-        title={editTarget ? 'Edit follow-up' : 'Schedule follow-up'}
+        title={editTarget ? t('fu.modal.edit') : t('fu.modal.new')}
         size="lg"
       >
         {(addOpen || editTarget) && (
@@ -711,23 +510,17 @@ export default function FollowUpsManagementScreen() {
       </Modal>
 
       {/* Delete confirmation */}
-      <Modal open={!!deleteTargets} onClose={() => setDeleteTargets(null)} title="Delete follow-up" size="sm">
+      <Modal open={!!deleteTargets} onClose={() => setDeleteTargets(null)} title={t('fu.del.title')} size="sm">
         <div className="space-y-4 p-6">
           <p className="text-sm text-foreground">
-            {deleteTargets?.length === 1 ? (
-              <>
-                Delete the follow-up for <b>{deleteTargets[0].contactName}</b>? The lead itself is kept; only its next action date is removed.
-              </>
-            ) : (
-              <>
-                Delete <b>{deleteTargets?.length}</b> follow-ups? The leads are kept; only their next action dates are removed.
-              </>
-            )}
+            {deleteTargets?.length === 1
+              ? t('fu.del.one', { name: deleteTargets[0].contactName })
+              : t('fu.del.many', { n: deleteTargets?.length || 0 })}
           </p>
-          <p className="text-xs text-muted-foreground">This cannot be undone.</p>
+          <p className="text-xs text-muted-foreground">{t('fu.del.undo')}</p>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setDeleteTargets(null)} className="btn-secondary text-sm">
-              Cancel
+              {t('fu.close')}
             </button>
             <button
               type="button"
@@ -735,11 +528,11 @@ export default function FollowUpsManagementScreen() {
               onClick={async () => {
                 const list = deleteTargets || [];
                 setDeleteTargets(null);
-                await act('Deleted', list, deleteFollowUp);
+                await act(t('fu.toast.deleted'), list, deleteFollowUp);
               }}
               className="btn-danger text-sm"
             >
-              Delete
+              {t('fu.delete')}
             </button>
           </div>
         </div>
@@ -747,125 +540,5 @@ export default function FollowUpsManagementScreen() {
 
       {drawerLeadId && <FollowUpLeadDrawer leadId={drawerLeadId} onClose={closeDrawer} onChanged={reload} />}
     </div>
-  );
-}
-
-/* ── Table row (a card on small screens) ───────────────────────────────── */
-function Row({
-  fu,
-  today,
-  checked,
-  busy,
-  onCheck,
-  onOpenLead,
-  onDone,
-  onReopen,
-  onTomorrow,
-  onEdit,
-  onDelete,
-  onCall,
-}: {
-  fu: FollowUp;
-  today: string;
-  checked: boolean;
-  busy: boolean;
-  onCheck: () => void;
-  onOpenLead: (id: string) => void;
-  onDone: () => void;
-  onReopen: () => void;
-  onTomorrow: () => void;
-  onEdit: () => void;
-  onDelete: () => void;
-  onCall: () => void;
-}) {
-  const d = day(fu.dueDate);
-  const open = isOpen(fu);
-  const late = open && !!d && d < today;
-  const lateDays = late ? Math.round((Date.parse(today) - Date.parse(d)) / 86400000) : 0;
-  const phone = fu.leadPhone || fu.contactPhone || '';
-  const iconBtn = 'flex h-8 w-8 items-center justify-center rounded-lg transition-colors disabled:opacity-40';
-
-  return (
-    <li
-      className={`grid grid-cols-[28px_minmax(0,1fr)] items-start gap-x-3 gap-y-1.5 px-3 py-3 lg:grid-cols-[28px_minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.1fr)_minmax(0,2fr)_150px] lg:items-center ${
-        checked ? 'bg-primary/5' : 'hover:bg-muted/40'
-      }`}
-    >
-      <input type="checkbox" checked={checked} onChange={onCheck} aria-label={`Select ${fu.contactName}`} className="mt-1 lg:mt-0" />
-
-      <div className="min-w-0">
-        {fu.leadId ? (
-          <button type="button" onClick={() => onOpenLead(fu.leadId!)} className="block max-w-full truncate text-sm font-semibold text-foreground hover:text-primary hover:underline">
-            {fu.contactName || 'Lead'}
-          </button>
-        ) : (
-          <span className="block truncate text-sm font-semibold text-foreground">{fu.contactName || '—'}</span>
-        )}
-        <span className="block truncate text-xs text-muted-foreground">
-          {phone ? (
-            fu.leadId ? (
-              <button type="button" onClick={onCall} className="hover:text-primary" aria-label={`Call ${fu.contactName}`}>
-                {phone}
-              </button>
-            ) : (
-              <a href={`tel:${phone}`} className="hover:text-primary">
-                {phone}
-              </a>
-            )
-          ) : (
-            '—'
-          )}
-          {fu.propertyInterest ? ` · ${fu.propertyInterest}` : ''}
-        </span>
-      </div>
-
-      {/* on mobile the remaining cells flow under the name */}
-      <div className="col-start-2 flex flex-wrap items-center gap-1.5 lg:col-start-auto">
-        {fu.leadStatus ? (
-          <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground">{fu.leadStatus}</span>
-        ) : (
-          <span className="text-xs text-muted-foreground">—</span>
-        )}
-        {fu.priority === 'High' && <span className="rounded bg-red-500 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">High</span>}
-      </div>
-
-      <div className="col-start-2 truncate text-xs text-muted-foreground lg:col-start-auto lg:text-sm lg:text-foreground">{fu.agent || '—'}</div>
-
-      <div className={`col-start-2 text-xs lg:col-start-auto ${late ? 'font-semibold text-red-500' : 'text-foreground'}`}>
-        <span className="inline-flex items-center gap-1">
-          <Clock size={11} />
-          {fmtDate(d)} {fmtTime(fu.dueTime)}
-        </span>
-        {late && <span className="ms-1 rounded bg-red-500/10 px-1 text-[10px]">{lateDays}d late</span>}
-        {fu.status === 'Completed' && <span className="ms-1 rounded bg-emerald-500/10 px-1 text-[10px] text-emerald-600">done</span>}
-      </div>
-
-      <p className="col-start-2 line-clamp-2 text-xs text-muted-foreground lg:col-start-auto" title={fu.notes || ''}>
-        {fu.notes || '—'}
-      </p>
-
-      <div className="col-start-2 flex items-center gap-0.5 lg:col-start-auto lg:justify-end">
-        {open ? (
-          <>
-            <button type="button" disabled={busy} onClick={onDone} title="Mark done" aria-label="Mark done" className={`${iconBtn} text-emerald-600 hover:bg-emerald-500/10`}>
-              <CheckCheck size={15} />
-            </button>
-            <button type="button" disabled={busy} onClick={onTomorrow} title="Move to tomorrow" aria-label="Move to tomorrow" className={`${iconBtn} text-muted-foreground hover:bg-muted hover:text-foreground`}>
-              <AlarmClock size={15} />
-            </button>
-          </>
-        ) : (
-          <button type="button" disabled={busy} onClick={onReopen} title="Reopen" aria-label="Reopen" className={`${iconBtn} text-muted-foreground hover:bg-muted hover:text-foreground`}>
-            <RotateCcw size={15} />
-          </button>
-        )}
-        <button type="button" onClick={onEdit} title="Edit" aria-label="Edit" className={`${iconBtn} text-muted-foreground hover:bg-muted hover:text-foreground`}>
-          <Pencil size={14} />
-        </button>
-        <button type="button" disabled={busy} onClick={onDelete} title="Delete" aria-label="Delete" className={`${iconBtn} text-muted-foreground hover:bg-red-500/10 hover:text-red-500`}>
-          <Trash2 size={14} />
-        </button>
-      </div>
-    </li>
   );
 }
