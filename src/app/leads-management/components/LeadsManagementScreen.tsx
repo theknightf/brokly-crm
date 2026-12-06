@@ -727,19 +727,15 @@ export default function LeadsManagementScreen({
     }
 
     // Sales users cannot change a stage without a written note: ask first, save it as a lead comment, then change.
+    let pendingNote: string | null = null;
     if (!isAdminRole(profile?.role)) {
       const note = await askNote(existingLead?.name || 'Lead', newStatus, 1);
       if (!note) {
         statusPendingRef.current.delete(id);
         return;
       }
-      try {
-        await leadCommentsService.create(id, note, user?.id || '');
-      } catch (e: any) {
-        statusPendingRef.current.delete(id);
-        toast.error(e?.message || 'Could not save the note, so the stage was not changed.');
-        return;
-      }
+      // Saved below, AFTER the list is updated, so the lead leaves the filter at once.
+      pendingNote = note;
     }
 
     const updatedLead: Lead = existingLead
@@ -776,6 +772,13 @@ export default function LeadsManagementScreen({
       });
 
       toast.success(`Lead status updated to ${newStatus}`);
+      if (pendingNote) {
+        try {
+          await leadCommentsService.create(id, pendingNote, user?.id || '');
+        } catch (e: any) {
+          throw new Error(e?.message || 'Could not save the note, so the stage was not changed.');
+        }
+      }
       await leadsService.updateStatus(id, newStatus);
       // An active status filter (e.g. Cold Calls) must stop showing the lead the
       // moment it no longer matches, without waiting for a refetch.
