@@ -105,6 +105,12 @@ export default function LeadsToolbar({
       label: `${t('leads.activity')}: ${activityLabel}`,
       onRemove: () => onChange(applyActivity(filters, '')),
     });
+  if (filters.dateFrom || filters.dateTo)
+    chips.push({
+      key: 'date',
+      label: `${t(filters.dateField === 'assigned' ? 'leads.dateAssigned' : 'leads.dateCreated')}: ${filters.dateFrom || '…'} → ${filters.dateTo || '…'}`,
+      onRemove: () => onChange({ ...filters, dateField: '', dateFrom: '', dateTo: '' }),
+    });
   if (filters.action)
     chips.push({
       key: 'action',

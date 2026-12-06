@@ -74,6 +74,10 @@ export interface FilterState {
   /** Phone filters: next action date before today on an open lead; priority. */
   overdue?: boolean;
   priority?: string;
+  /** Date filter on the lead: 'created' (default) or 'assigned', inclusive Cairo-day range. */
+  dateField?: '' | 'created' | 'assigned';
+  dateFrom?: string;
+  dateTo?: string;
 }
 
 /**
@@ -214,6 +218,9 @@ export default function LeadsManagementScreen({
         calledTo: p.get('calledTo') || '',
         overdue: p.get('overdue') === '1',
         priority: p.get('priority') || '',
+        dateField: p.get('dateField') === 'assigned' ? 'assigned' : p.get('dateFrom') || p.get('dateTo') ? 'created' : '',
+        dateFrom: p.get('dateFrom') || '',
+        dateTo: p.get('dateTo') || '',
       };
     }
   });
@@ -367,6 +374,9 @@ export default function LeadsManagementScreen({
         calledTo: activeFilters.calledTo || undefined,
         overdue: activeFilters.overdue || undefined,
         priority: activeFilters.priority || undefined,
+        dateField: activeFilters.dateFrom || activeFilters.dateTo ? activeFilters.dateField || 'created' : undefined,
+        dateFrom: activeFilters.dateFrom || undefined,
+        dateTo: activeFilters.dateTo || undefined,
         recentlyCalledIds: Array.from(recentlyCalledRef.current),
       });
       if (counts && typeof counts === 'object') {
@@ -413,6 +423,9 @@ export default function LeadsManagementScreen({
       ['actionTo', filters.actionTo],
       ['calledFrom', filters.calledFrom],
       ['calledTo', filters.calledTo],
+      ['dateField', filters.dateFrom || filters.dateTo ? filters.dateField || 'created' : ''],
+      ['dateFrom', filters.dateFrom || ''],
+      ['dateTo', filters.dateTo || ''],
     ];
     for (const [k, v] of optionalParams) {
       if (v) url.searchParams.set(k, v);
@@ -522,6 +535,9 @@ export default function LeadsManagementScreen({
         calledTo: activeFilters.calledTo || undefined,
         overdue: activeFilters.overdue || undefined,
         priority: activeFilters.priority || undefined,
+        dateField: activeFilters.dateFrom || activeFilters.dateTo ? activeFilters.dateField || 'created' : undefined,
+        dateFrom: activeFilters.dateFrom || undefined,
+        dateTo: activeFilters.dateTo || undefined,
         sortKey: sortKeyRef.current,
         sortDir: sortDirRef.current,
         // Exclude leads that were optimistically removed after call logging
@@ -1571,6 +1587,9 @@ export default function LeadsManagementScreen({
       calledTo: '',
       overdue: false,
       priority: '',
+      dateField: '',
+      dateFrom: '',
+      dateTo: '',
     });
     setCurrentPage(1);
   };

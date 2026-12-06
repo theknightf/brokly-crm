@@ -6,6 +6,7 @@ import { summarizeLeads, type AssignmentBatchInput } from '@/lib/assignmentHisto
 import { emitFollowUpsChanged } from '@/lib/followUpEvents';
 import { isAdminRole } from '@/lib/roles';
 import { applyLeadSearch } from '@/lib/leadSearch';
+import { cairoBound } from '@/lib/cairoTime';
 
 export function getLocalTodayDateString(): string {
   const d = new Date();
@@ -420,6 +421,10 @@ export interface LeadQueryFilters {
   /** Next action date before today (Cairo) on a lead that is still open. */
   overdue?: boolean;
   priority?: string;
+  /** Date filter on the lead itself: which date ('created' | 'assigned') and an inclusive Cairo-day range. */
+  dateField?: '' | 'created' | 'assigned';
+  dateFrom?: string;
+  dateTo?: string;
 }
 
 async function applyLeadFilters(
@@ -448,6 +453,9 @@ async function applyLeadFilters(
     assignedTo = '',
     overdue = false,
     priority = '',
+    dateField = '',
+    dateFrom = '',
+    dateTo = '',
   } = params || {};
 
   let actionTaken: '' | 'today' | 'no-action' = rawActionTaken;
@@ -572,6 +580,12 @@ async function applyLeadFilters(
   }
   if (project) query = query.eq('project', project);
   if (propertyType) query = query.eq('property_type', propertyType);
+
+  if (dateFrom || dateTo) {
+    const col = dateField === 'assigned' ? 'assigned_at' : 'created_at';
+    if (dateFrom) query = query.gte(col, cairoBound(dateFrom, false));
+    if (dateTo) query = query.lte(col, cairoBound(dateTo, true));
+  }
 
   if (Array.isArray(recentlyCalledIds) && recentlyCalledIds.length > 0) {
     query = query.not('id', 'in', `(${recentlyCalledIds.map((id) => `"${id}"`).join(',')})`);
@@ -1297,6 +1311,7 @@ export const leadsService = {
     const needsPagedPath = Boolean(
       params.action || params.actionTaken || params.contacted || params.actionFrom || params.actionTo ||
         params.called || params.calledFrom || params.calledTo || params.assignedTo || params.overdue || params.priority ||
+        params.dateFrom || params.dateTo ||
         (params.recentlyCalledIds && params.recentlyCalledIds.length)
     );
     if (!needsPagedPath) {
@@ -1514,6 +1529,9 @@ export const leadsService = {
     calledTo?: string;
     overdue?: boolean;
     priority?: string;
+    dateField?: '' | 'created' | 'assigned';
+    dateFrom?: string;
+    dateTo?: string;
   }) {
     const supabase = createClient();
     const {

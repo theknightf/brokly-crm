@@ -265,6 +265,49 @@ export default function LeadsFilters({ filters, onChange, options }: LeadsFilter
         </fieldset>
       )}
 
+      <fieldset className="rounded-xl border border-border p-3">
+        <legend className="px-1 text-xs font-medium text-muted-foreground">{t('leads.dateFilter')}</legend>
+        <div className="mb-2 flex gap-1 rounded-lg bg-muted/60 p-1">
+          {(['created', 'assigned'] as const).map((f) => {
+            const on = (filters.dateField || 'created') === f;
+            return (
+              <button
+                key={f}
+                type="button"
+                onClick={() => onChange({ ...filters, dateField: f })}
+                className={`min-h-[36px] flex-1 rounded-md px-2 text-xs font-semibold transition-colors ${on ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground'}`}
+              >
+                {t(f === 'created' ? 'leads.dateCreated' : 'leads.dateAssigned')}
+              </button>
+            );
+          })}
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label htmlFor="lf-date-from" className="text-xs text-muted-foreground">{t('leads.dateFrom')}</label>
+            <input
+              id="lf-date-from"
+              type="date"
+              value={filters.dateFrom || ''}
+              max={filters.dateTo || undefined}
+              onChange={(e) => onChange({ ...filters, dateFrom: e.target.value, dateField: filters.dateField || 'created' })}
+              className="input-base h-11 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="lf-date-to" className="text-xs text-muted-foreground">{t('leads.dateTo')}</label>
+            <input
+              id="lf-date-to"
+              type="date"
+              value={filters.dateTo || ''}
+              min={filters.dateFrom || undefined}
+              onChange={(e) => onChange({ ...filters, dateTo: e.target.value, dateField: filters.dateField || 'created' })}
+              className="input-base h-11 text-sm"
+            />
+          </div>
+        </div>
+      </fieldset>
+
       <SelectField
         id="lf-action"
         label={t('leads.actionType')}
