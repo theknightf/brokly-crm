@@ -1992,14 +1992,18 @@ function mapCrmStatusToLegacy(crmStatus: string): string {
 // ─── FOLLOW-UPS ──────────────────────────────────────────────────────────────
 
 export const followUpsService = {
-  async getAll() {
+  /**
+   * Default: the light feed (newest 300 overdue + due up to next week + latest completed).
+   * `{ all: true }` loads every open follow-up (heavy for admins: thousands of rows).
+   */
+  async getAll(opts: { all?: boolean } = {}) {
     // Preferred path: RLS-proof server read via GET /api/follow-ups, whose
     // canonical contract is `{ followUps, count }` (same as
     // /api/workspace/follow-ups). Accept `{ data }` / `{ data: { data } }`
     // defensively too, so a contract drift can never silently empty the page
     // with `undefined`. Falls back to the direct query below on network failure.
     try {
-      const res = await fetch('/api/follow-ups', { cache: 'no-store' });
+      const res = await fetch(opts.all ? '/api/follow-ups?all=1' : '/api/follow-ups', { cache: 'no-store' });
       const j = await res.json().catch(() => null);
       if (res.ok && j && typeof j === 'object') {
         if (typeof (j as any).error === 'string' && (j as any).error) {
@@ -2119,6 +2123,18 @@ export const followUpsService = {
 
   /** Overdue + due-today + upcoming counts for the dashboard widgets and KPI row. RLS-proof via GET /api/follow-ups. */
   async getDashboardCounts() {
+    // Counts come from SQL so the real totals show without downloading thousands of rows.
+    try {
+      const res = await fetch('/api/follow-ups?counts=1', { cache: 'no-store' });
+      const j = await res.json().catch(() => null);
+      if (res.ok && j?.counts) {
+        return {
+          overdue: Number(j.counts.overdue) || 0,
+          dueToday: Number(j.counts.dueToday) || 0,
+          upcoming: Number(j.counts.upcoming) || 0,
+        };
+      }
+    } catch {}
     try {
       const all: any[] = await (followUpsService.getAll() as Promise<any[]>);
       const today = getLocalTodayDateString();

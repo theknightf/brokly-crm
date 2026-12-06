@@ -51,7 +51,7 @@ function rowToFollowUp(row: any) {
  * property, notes) is denormalized on the row; `leadId` is only used to
  * deep-link to the lead.
  */
-export async function GET() {
+export async function GET(req: Request) {
   const serverClient = await createServerClient();
   const {
     data: { user },
@@ -87,13 +87,38 @@ export async function GET() {
     // ONE database call does the scoping, the lead / owner / last-call joins and the "live" rules (see the SQL function).
     // This used to read every row and then query the leads 100 at a time, one request after another (about 120 round
     // trips for the owner), which is why the page lagged.
-    const { data, error } = await db.rpc('follow_ups_feed', { p_is_admin: isAdmin, p_owner_ids: ownerIds, p_done_limit: 400 });
+    const params = new URL(req.url).searchParams;
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+
+    // ?counts=1 → overdue / today / upcoming numbers only (dashboards), no rows shipped.
+    if (params.get('counts') === '1') {
+      const { data: c, error: cErr } = await db.rpc('follow_ups_counts', { p_is_admin: isAdmin, p_owner_ids: ownerIds, p_today: today });
+      if (cErr) return NextResponse.json({ error: cErr.message }, { status: 200 });
+      return NextResponse.json({ counts: c || { overdue: 0, dueToday: 0, upcoming: 0 } });
+    }
+
+    // Default: the newest 300 overdue + everything due up to 7 days ahead + 100 latest completed.
+    // ?all=1 → every open follow-up (the old behaviour; ~13k rows / 8 MB for admins).
+    const all = params.get('all') === '1';
+    const to = new Date(`${today}T00:00:00Z`);
+    to.setUTCDate(to.getUTCDate() + 7);
+    const rpcArgs = all
+      ? { p_is_admin: isAdmin, p_owner_ids: ownerIds, p_done_limit: 400 }
+      : {
+          p_is_admin: isAdmin,
+          p_owner_ids: ownerIds,
+          p_done_limit: 100,
+          p_to: to.toISOString().slice(0, 10),
+          p_overdue_limit: 300,
+          p_today: today,
+        };
+    const { data, error } = await db.rpc('follow_ups_feed', rpcArgs);
     if (error) {
       // Same convention as /api/workspace/follow-ups: HTTP 200 with an empty list + error text, so the UI shows the message.
       return NextResponse.json({ followUps: [], count: 0, error: error.message }, { status: 200 });
     }
     const rows = Array.isArray(data) ? data : [];
-    return NextResponse.json({ followUps: rows, count: rows.length });
+    return NextResponse.json({ followUps: rows, count: rows.length, partial: !all });
   } catch (e: any) {
     return NextResponse.json({ followUps: [], count: 0, error: e?.message || 'Failed to load follow-ups' }, { status: 200 });
   }

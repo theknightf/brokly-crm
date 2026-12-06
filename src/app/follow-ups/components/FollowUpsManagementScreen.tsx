@@ -164,6 +164,9 @@ export default function FollowUpsManagementScreen() {
   );
   const inflight = useRef<Promise<void> | null>(null);
   const lastLoadAt = useRef(0);
+  // Light feed by default (newest 300 overdue + next 7 days); "Load all" switches to the full list.
+  const [showAll, setShowAll] = useState(false);
+  const showAllRef = useRef(false);
 
   // First load shows a loader; later refreshes (focus, other tabs' changes, after an action) keep the page in place.
   // Refreshes are coalesced: a window focus + visibility change + the mutation event that follow one click used to fire
@@ -176,7 +179,7 @@ export default function FollowUpsManagementScreen() {
       if (loadedOnce.current) setRefreshing(true);
       else setLoading(true);
       try {
-        const data = (await followUpsService.getAll()) as FollowUp[];
+        const data = (await followUpsService.getAll({ all: showAllRef.current })) as FollowUp[];
         setItems(data || []);
         setError(null);
         loadedOnce.current = true;
@@ -197,6 +200,11 @@ export default function FollowUpsManagementScreen() {
 
   // Explicit refresh (user action, retry, drawer / cockpit changes): never skipped by the coalescing above.
   const reload = useCallback(() => load(true), [load]);
+  const loadAll = useCallback(() => {
+    showAllRef.current = true;
+    setShowAll(true);
+    void load(true);
+  }, [load]);
 
   useEffect(() => {
     void load();
@@ -534,6 +542,17 @@ export default function FollowUpsManagementScreen() {
             {rows.length} {TAB_LABEL[tab].toLowerCase()}
             {refreshing && ' · updating…'}
           </span>
+          {!showAll && (
+            <button
+              type="button"
+              onClick={loadAll}
+              disabled={refreshing}
+              className="rounded-md border border-border px-2 py-1 text-xs font-semibold text-primary hover:bg-muted disabled:opacity-50"
+              title="Showing the newest 300 overdue + the next 7 days. Load every follow-up (slower)."
+            >
+              Load all
+            </button>
+          )}
           {tab !== 'done' && view === 'table' && (
             <select
               className="rounded-md border border-border bg-transparent px-2 py-1 text-xs"
