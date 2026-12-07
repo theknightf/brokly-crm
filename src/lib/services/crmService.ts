@@ -534,21 +534,11 @@ async function applyLeadFilters(
   }
 
   query = applyLeadSearch(query, search);
-  if (noteSearch.trim().length >= 2) {
-    // Leads whose own notes, a note entry or a comment contain the text. IDs ride in the URL, so cap them.
-    const { data: noteIds } = await supabase.rpc('lead_ids_by_note', { p_q: noteSearch.trim() });
-    const ids: string[] = (Array.isArray(noteIds) ? noteIds : []).slice(0, 250);
-    if (!ids.length) {
-      return {
-        query,
-        isFilteredOut: true,
-        hasActionFilter: false,
-        useFallbackContacted: false,
-        fallbackSet: null,
-        calledSet: null,
-      };
-    }
-    query = query.in('id', ids);
+  const noteQ = noteSearch.trim().replace(/[\\%_*,()]/g, ' ').trim();
+  if (noteQ.length >= 2) {
+    // Leads whose own notes, a note entry or a comment contain the text: `note_text` is a computed field
+    // (migration 20261207000000), so the filter runs in the database with no cap on the number of matches.
+    query = query.ilike('note_text', `%${noteQ}%`);
   }
   if (priority) query = query.eq('priority', priority);
   if (overdue) {
