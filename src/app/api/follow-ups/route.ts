@@ -101,6 +101,8 @@ export async function GET(req: Request) {
     // 7 days ahead + 100 latest completed.
     // ?all=1 → every open follow-up (the old behaviour; ~13k rows / 8 MB for admins).
     const all = params.get('all') === '1';
+    // ?overdue=N → how many overdue rows to ship ("Load 1000 more" raises it 1000 at a time).
+    const overdueLimit = Math.min(Math.max(parseInt(params.get('overdue') || '', 10) || 1000, 1000), 50000);
     const to = new Date(`${today}T00:00:00Z`);
     to.setUTCDate(to.getUTCDate() + 7);
     const rpcArgs = all
@@ -110,16 +112,21 @@ export async function GET(req: Request) {
           p_owner_ids: ownerIds,
           p_done_limit: 100,
           p_to: to.toISOString().slice(0, 10),
-          p_overdue_limit: 1000,
+          p_overdue_limit: overdueLimit,
           p_today: today,
         };
-    const { data, error } = await db.rpc('follow_ups_feed', rpcArgs);
+    const [{ data, error }, countsRes] = await Promise.all([
+      db.rpc('follow_ups_feed', rpcArgs),
+      all ? Promise.resolve({ data: null }) : db.rpc('follow_ups_counts', { p_is_admin: isAdmin, p_owner_ids: ownerIds, p_today: today }),
+    ]);
     if (error) {
       // Same convention as /api/workspace/follow-ups: HTTP 200 with an empty list + error text, so the UI shows the message.
       return NextResponse.json({ followUps: [], count: 0, error: error.message }, { status: 200 });
     }
     const rows = Array.isArray(data) ? data : [];
-    return NextResponse.json({ followUps: rows, count: rows.length, partial: !all });
+    // Every overdue follow-up this person has, so the page knows whether another batch is waiting.
+    const overdueTotal = all ? null : Number((countsRes as any)?.data?.overdue ?? 0) || 0;
+    return NextResponse.json({ followUps: rows, count: rows.length, partial: !all, overdueLimit, overdueTotal });
   } catch (e: any) {
     return NextResponse.json({ followUps: [], count: 0, error: e?.message || 'Failed to load follow-ups' }, { status: 200 });
   }

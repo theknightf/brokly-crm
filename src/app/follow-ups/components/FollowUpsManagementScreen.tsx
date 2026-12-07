@@ -164,9 +164,12 @@ export default function FollowUpsManagementScreen() {
   );
   const inflight = useRef<Promise<void> | null>(null);
   const lastLoadAt = useRef(0);
-  // Light feed by default (newest 300 overdue + next 7 days); "Load all" switches to the full list.
-  const [showAll, setShowAll] = useState(false);
-  const showAllRef = useRef(false);
+  // Light feed by default: 1000 overdue (leads with no action/call first) + next 7 days. "Load 1000 more" asks for the
+  // next batch; every reload refills the list, so as overdue ones get handled the next ones in line move up.
+  const OVERDUE_BATCH = 1000;
+  const [overdueLimit, setOverdueLimit] = useState(OVERDUE_BATCH);
+  const overdueLimitRef = useRef(OVERDUE_BATCH);
+  const [overdueTotal, setOverdueTotal] = useState<number | null>(null);
 
   // First load shows a loader; later refreshes (focus, other tabs' changes, after an action) keep the page in place.
   // Refreshes are coalesced: a window focus + visibility change + the mutation event that follow one click used to fire
@@ -179,7 +182,10 @@ export default function FollowUpsManagementScreen() {
       if (loadedOnce.current) setRefreshing(true);
       else setLoading(true);
       try {
-        const data = (await followUpsService.getAll({ all: showAllRef.current })) as FollowUp[];
+        const data = (await followUpsService.getAll({
+          overdue: overdueLimitRef.current,
+          onMeta: (m) => setOverdueTotal(m.overdueTotal),
+        })) as FollowUp[];
         setItems(data || []);
         setError(null);
         loadedOnce.current = true;
@@ -200,9 +206,9 @@ export default function FollowUpsManagementScreen() {
 
   // Explicit refresh (user action, retry, drawer / cockpit changes): never skipped by the coalescing above.
   const reload = useCallback(() => load(true), [load]);
-  const loadAll = useCallback(() => {
-    showAllRef.current = true;
-    setShowAll(true);
+  const loadMoreOverdue = useCallback(() => {
+    overdueLimitRef.current += OVERDUE_BATCH;
+    setOverdueLimit(overdueLimitRef.current);
     void load(true);
   }, [load]);
 
@@ -542,15 +548,15 @@ export default function FollowUpsManagementScreen() {
             {rows.length} {TAB_LABEL[tab].toLowerCase()}
             {refreshing && ' · updating…'}
           </span>
-          {!showAll && (
+          {overdueTotal != null && overdueTotal > overdueLimit && (
             <button
               type="button"
-              onClick={loadAll}
+              onClick={loadMoreOverdue}
               disabled={refreshing}
               className="rounded-md border border-border px-2 py-1 text-xs font-semibold text-primary hover:bg-muted disabled:opacity-50"
-              title="Showing the newest 300 overdue + the next 7 days. Load every follow-up (slower)."
+              title={`Showing ${overdueLimit} of ${overdueTotal} overdue (leads with no action or call first).`}
             >
-              Load all
+              Load {Math.min(OVERDUE_BATCH, overdueTotal - overdueLimit)} more overdue ({overdueLimit}/{overdueTotal})
             </button>
           )}
           {tab !== 'done' && view === 'table' && (

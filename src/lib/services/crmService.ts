@@ -1983,18 +1983,24 @@ function mapCrmStatusToLegacy(crmStatus: string): string {
 
 export const followUpsService = {
   /**
-   * Default: the light feed (newest 300 overdue + due up to next week + latest completed).
-   * `{ all: true }` loads every open follow-up (heavy for admins: thousands of rows).
+   * Default: the light feed (up to `overdue` overdue rows, untouched leads first, + due up to next week +
+   * latest completed). `{ all: true }` loads every open follow-up (heavy for admins: thousands of rows).
+   * `onMeta` receives the person's total overdue count, so the page can offer the next batch.
    */
-  async getAll(opts: { all?: boolean } = {}) {
+  async getAll(opts: { all?: boolean; overdue?: number; onMeta?: (m: { overdueTotal: number | null }) => void } = {}) {
     // Preferred path: RLS-proof server read via GET /api/follow-ups, whose
     // canonical contract is `{ followUps, count }` (same as
     // /api/workspace/follow-ups). Accept `{ data }` / `{ data: { data } }`
     // defensively too, so a contract drift can never silently empty the page
     // with `undefined`. Falls back to the direct query below on network failure.
     try {
-      const res = await fetch(opts.all ? '/api/follow-ups?all=1' : '/api/follow-ups', { cache: 'no-store' });
+      const url = opts.all ? '/api/follow-ups?all=1' : `/api/follow-ups${opts.overdue ? `?overdue=${opts.overdue}` : ''}`;
+      const res = await fetch(url, { cache: 'no-store' });
       const j = await res.json().catch(() => null);
+      if (res.ok && j && typeof j === 'object') {
+        const t = (j as any).overdueTotal;
+        opts.onMeta?.({ overdueTotal: typeof t === 'number' ? t : null });
+      }
       if (res.ok && j && typeof j === 'object') {
         if (typeof (j as any).error === 'string' && (j as any).error) {
           console.error('[crmService.followUpsService.getAll] API error:', (j as any).error);
