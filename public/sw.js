@@ -114,6 +114,9 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   if (url.pathname.startsWith('/api/')) return;
   if (url.pathname.startsWith('/_next/data/')) return;
+  // RSC flight payloads (client-side page switches): straight to the network, never cached. They used to
+  // fall through to the cache-everything rule below, which could serve a stale page or stall navigation.
+  if (url.searchParams.has('_rsc') || request.headers.get('RSC') === '1') return;
   // Auth flows and anything user-specific are always network-only (never cached, never delayed).
   if (url.pathname.startsWith('/auth/') || url.pathname.startsWith('/api/auth')) return;
   if (url.pathname.endsWith('/revalidate')) return;

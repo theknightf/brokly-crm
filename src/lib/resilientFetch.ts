@@ -10,7 +10,26 @@
 const READ_TIMEOUT_MS = 12_000;
 const RETRY_DELAYS_MS = [400, 1200];
 
+const AUTH_TIMEOUT_MS = 20_000;
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit | undefined, ms: number): Promise<Response> {
+  const controller = new AbortController();
+  const caller = init?.signal;
+  const onCallerAbort = () => controller.abort();
+  if (caller) {
+    if (caller.aborted) controller.abort();
+    else caller.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    caller?.removeEventListener('abort', onCallerAbort);
+  }
+}
 
 function urlOf(input: RequestInfo | URL): string {
   return typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url;
@@ -22,6 +41,11 @@ function methodOf(input: RequestInfo | URL, init?: RequestInit): string {
 
 export async function resilientFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = urlOf(input);
+  // Auth (token refresh, sign-in): never retried, but never allowed to hang either. supabase-js runs every
+  // auth step one after another, so ONE refresh stuck forever (iPhone PWA sent to the background mid-request)
+  // froze the whole app until it was killed. A timeout makes it fail, the queue moves on, and the next
+  // visibility / auto-refresh tick tries again.
+  if (url.includes('/auth/v1/')) return fetchWithTimeout(input, init, AUTH_TIMEOUT_MS);
   const isRest = url.includes('/rest/v1/');
   if (!isRest) return fetch(input, init);
 
