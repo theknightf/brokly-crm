@@ -1070,7 +1070,8 @@ export const leadsService = {
 
   async setAssignees(id: string, userIds: string[], assigneeNames?: string[]) {
     const supabase = createClient();
-    const cleanUserIds = Array.from(new Set(userIds.filter(Boolean))).slice(0, 2);
+    // One lead = one agent (migration 20261207040000): only the first pick is used.
+    const cleanUserIds = Array.from(new Set(userIds.filter(Boolean))).slice(0, 1);
     await guardClaim(supabase, [id], cleanUserIds);
     try {
       const { error } = await supabase.rpc('set_lead_assignees', {
@@ -1187,7 +1188,8 @@ export const leadsService = {
 
   async bulkAssignUsers(ids: string[], userIds: string | string[] | null, assigneeNames?: string | string[]) {
     const supabase = createClient();
-    const targetUserIds = (Array.isArray(userIds) ? userIds : (userIds ? [userIds] : [])).slice(0, 2);
+    // One lead = one agent (migration 20261207040000): only the first pick is used.
+    const targetUserIds = (Array.isArray(userIds) ? userIds : (userIds ? [userIds] : [])).slice(0, 1);
     await guardClaim(supabase, ids, targetUserIds);
     try {
       const { error } = await supabase.rpc('bulk_set_lead_assignees', {
