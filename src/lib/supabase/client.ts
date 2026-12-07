@@ -77,9 +77,23 @@ const deleteCookie = (name: string) => {
   });
 };
 
-const getToken = () =>
-  (canUseCookies() ? fromCookies() : fromStorage()).find((c) => c.name.includes('auth-token'))
-    ?.value ?? null;
+/**
+ * The whole stored session, from the same place supabase-js reads it. A long session is split into
+ * `-auth-token.0`, `.1` … chunks: join them (sending only the first chunk gave the server a broken session).
+ * Only printable ASCII can go in a header; anything else is skipped rather than throwing inside fetch.
+ */
+const getToken = (): string | null => {
+  const auth = (canUseCookies() ? fromCookies() : fromStorage()).filter((c) => /-auth-token(\.\d+)?$/.test(c.name));
+  if (!auth.length) return null;
+  const whole = auth.find((c) => /-auth-token$/.test(c.name));
+  const value = whole
+    ? whole.value
+    : auth
+        .sort((a, b) => Number(a.name.split('.').pop()) - Number(b.name.split('.').pop()))
+        .map((c) => c.value)
+        .join('');
+  return value && /^[\x20-\x7E]+$/.test(value) ? value : null;
+};
 
 /**
  * One renewal at a time for the whole tab. The server never renews the session (see server.ts), so an
@@ -160,7 +174,10 @@ export function createClient() {
               } catch {
                 // localStorage unavailable — fall back to cookie below
               }
+              // Keep the backup cookie in step: removed chunks must go too, or a stale cookie lingers and the
+              // server keeps reading an old, expired session ("Unauthorized" on every /api call).
               if (value) setCookie(name, value, options);
+              else deleteCookie(name);
             });
           }
         },
