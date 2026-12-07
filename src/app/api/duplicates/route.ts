@@ -230,6 +230,15 @@ export async function POST(request: Request) {
     );
   }
 
+  // One phone number = one lead (migration 20261207030000): keeping a duplicate as its own lead is what put the
+  // same client under two agents, so it is turned off.
+  if (action === 'separate') {
+    return NextResponse.json(
+      { error: 'Keeping a duplicate as a separate lead is turned off: one phone number = one lead. Merge or dismiss it instead.' },
+      { status: 400 }
+    );
+  }
+
   const choices: Record<string, string> = {};
   if (body?.choices && typeof body.choices === 'object') {
     for (const [k, v] of Object.entries(body.choices)) {
