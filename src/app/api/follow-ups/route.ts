@@ -97,7 +97,8 @@ export async function GET(req: Request) {
       return NextResponse.json({ counts: c || { overdue: 0, dueToday: 0, upcoming: 0 } });
     }
 
-    // Default: the newest 300 overdue + everything due up to 7 days ahead + 100 latest completed.
+    // Default: up to 1000 overdue (leads with no action/call first, then the newest) + everything due up to
+    // 7 days ahead + 100 latest completed.
     // ?all=1 → every open follow-up (the old behaviour; ~13k rows / 8 MB for admins).
     const all = params.get('all') === '1';
     const to = new Date(`${today}T00:00:00Z`);
@@ -109,7 +110,7 @@ export async function GET(req: Request) {
           p_owner_ids: ownerIds,
           p_done_limit: 100,
           p_to: to.toISOString().slice(0, 10),
-          p_overdue_limit: 300,
+          p_overdue_limit: 1000,
           p_today: today,
         };
     const { data, error } = await db.rpc('follow_ups_feed', rpcArgs);
