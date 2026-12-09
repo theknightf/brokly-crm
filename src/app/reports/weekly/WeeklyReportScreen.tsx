@@ -2,7 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
-import { ArrowLeft, Loader2, Printer, RefreshCw } from 'lucide-react';
+import { ArrowLeft, FileDown, Loader2, Printer, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { createClient } from '@/lib/supabase/client';
 import { cairoDay, fmtDate, fmtDateTime } from '@/lib/cairoDate';
@@ -102,6 +102,21 @@ export default function WeeklyReportScreen() {
 
   const report = data ? <ReportBody data={data} agents={agents} showSummary={agentId === 'all'} /> : null;
 
+  // Export PDF: the browser's print dialog ("Save as PDF") over the print-only copy of the report, which is
+  // exactly the data and filters on screen. The tab title becomes the suggested file name.
+  const exportPdf = () => {
+    if (!data) return;
+    const previous = document.title;
+    const who = agentId === 'all' ? 'all agents' : agents[0]?.name || 'agent';
+    document.title = `Weekly report ${data.from} to ${data.to} - ${who}`;
+    const restore = () => {
+      document.title = previous;
+      window.removeEventListener('afterprint', restore);
+    };
+    window.addEventListener('afterprint', restore);
+    window.print();
+  };
+
   return (
     <div className="space-y-5">
       <style>{`
@@ -110,6 +125,7 @@ export default function WeeklyReportScreen() {
           @page { size: A4; margin: 12mm; }
           body > *:not(#weekly-print) { display: none !important; }
           #weekly-print { display: block !important; color: #000; background: #fff; }
+          .wr-report { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
           html, body { background: #fff !important; }
           .wr-page { break-after: page; }
           .wr-page:last-child { break-after: auto; }
@@ -151,8 +167,17 @@ export default function WeeklyReportScreen() {
             ))}
           </select>
         </label>
-        <button type="button" onClick={() => window.print()} disabled={!data || loading} className="btn-primary inline-flex h-11 items-center gap-2 disabled:opacity-40">
+        <button type="button" onClick={() => window.print()} disabled={!data || loading} className="btn-secondary inline-flex h-11 items-center gap-2 disabled:opacity-40">
           <Printer size={16} /> Print
+        </button>
+        <button
+          type="button"
+          onClick={exportPdf}
+          disabled={!data || loading || agents.length === 0}
+          title="Opens the print dialog: choose “Save as PDF”. Exports what is on screen (date range and agent filter)."
+          className="btn-primary inline-flex h-11 items-center gap-2 disabled:opacity-40"
+        >
+          <FileDown size={16} /> Export PDF
         </button>
       </div>
 
@@ -181,7 +206,13 @@ function ReportBody({ data, agents, showSummary }: { data: Report; agents: Agent
   const range = `${fmtDate(data.from)} – ${fmtDate(data.to)}`;
   const printedAt = fmtDateTime(new Date().toISOString());
   return (
-    <div className="space-y-8 font-sans text-black" dir="ltr">
+    // Arabic-capable system fonts (Segoe UI / Tahoma / Noto Naskh / Geeza Pro) so Arabic names and notes render
+    // joined and right-to-left; every user-entered text below is dir="auto" so it follows its own direction.
+    <div
+      className="wr-report space-y-8 font-sans text-black"
+      dir="ltr"
+      style={{ fontFamily: "'Segoe UI', Tahoma, 'Noto Naskh Arabic', 'Noto Sans Arabic', 'Geeza Pro', Arial, sans-serif" }}
+    >
       {showSummary && agents.length > 1 && (
         <section className="wr-page space-y-3">
           <Header title="Team summary" range={range} printedAt={printedAt} />
@@ -231,12 +262,13 @@ function Header({ title, sub, range, printedAt }: { title: string; sub?: string 
   return (
     <div className="flex items-end justify-between gap-4 border-b-2 border-black pb-2">
       <div>
-        <h2 className="text-lg font-extrabold">{title}</h2>
-        {sub ? <p className="text-xs text-neutral-600">{sub}</p> : null}
+        <p className="text-[10px] font-bold uppercase tracking-wide text-neutral-500">Weekly agent report · التقرير الأسبوعي</p>
+        <h2 className="text-lg font-extrabold" dir="auto">{title}</h2>
+        {sub ? <p className="text-xs text-neutral-600" dir="auto">{sub}</p> : null}
       </div>
       <div className="text-end text-[11px] text-neutral-600">
         <p className="font-semibold text-black">{range}</p>
-        <p>Printed {printedAt}</p>
+        <p>Generated {printedAt}</p>
       </div>
     </div>
   );

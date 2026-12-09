@@ -1,5 +1,6 @@
 'use client';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useUrlParam } from '@/hooks/useUrlParam';
 import { ShieldCheck, Trophy, Clock, Shirt, Phone, AlertTriangle, Banknote, TrendingUp, Calendar, Users, BarChart3, ExternalLink, Loader2, RefreshCw, Bell, Zap, Filter, ArrowRight, Target, ShoppingBag, LayoutGrid, List, Search, RotateCw } from 'lucide-react';
 import DressCodeEvaluationForm from '@/app/components/DressCodeEvaluationForm';
 import WeightedLeaderboard from '@/app/components/WeightedLeaderboard';
@@ -43,7 +44,7 @@ function Section({ id, title, hint, icon: Icon, right, children }: { id: string;
 
 export default function UnifiedMasterDashboard() {
   const { user, profile, loading: authLoading } = useAuth();
-  const [range, setRange] = useState<'week'|'month'>('week');
+  const [range, setRange] = useUrlParam<'week' | 'month'>('range', 'week', ['week', 'month']);
   const [pipelineOpen, setPipelineOpen] = useState(false);
   const mode: DashboardMode = pipelineOpen ? 'leads' : 'sales';
   const [data, setData] = useState<UnifiedData | null>(null);

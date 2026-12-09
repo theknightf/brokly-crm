@@ -1,5 +1,6 @@
 'use client';
 import React, { useCallback, useEffect, useState } from 'react';
+import { useUrlParam } from '@/hooks/useUrlParam';
 import { Trophy, Loader2, RefreshCw, Phone, Clock, Shirt, TrendingUp, Crown, Medal, Award } from 'lucide-react';
 
 type Period = 'day' | 'week' | 'month';
@@ -30,7 +31,7 @@ function ScoreBar({ label, value, icon, color }: { label: string; value: number;
 }
 
 export default function WeightedLeaderboard() {
-  const [period, setPeriod] = useState<Period>('month');
+  const [period, setPeriod] = useUrlParam<Period>('wlb', 'month', ['day', 'week', 'month']);
   const [users, setUsers] = useState<RankedUser[]>([]);
   const [range, setRange] = useState<{start:string; end:string} | null>(null);
   const [loading, setLoading] = useState(true);

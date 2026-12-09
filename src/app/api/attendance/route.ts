@@ -125,6 +125,15 @@ export async function POST(request: Request) {
   const action = body.action === 'checkout' || body.action === 'edit' ? body.action : 'checkin';
   const attendanceDate = isDate(body.date) ? body.date : localToday();
 
+  // Admins may add or correct any PAST day, but never a day that has not happened yet (Cairo calendar).
+  const cairoToday = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+  if (attendanceDate > cairoToday) {
+    return NextResponse.json({ error: 'Attendance cannot be added for a future date' }, { status: 400 });
+  }
+  if (Number.isNaN(new Date(`${attendanceDate}T12:00:00Z`).getTime())) {
+    return NextResponse.json({ error: 'Invalid date' }, { status: 400 });
+  }
+
   // Validate that the target user exists (prevents creating rows for arbitrary ids).
   const { data: targetUser } = await supabase
     .from('user_profiles')

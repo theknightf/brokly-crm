@@ -31,6 +31,7 @@ import AssignmentHistoryModal from './AssignmentHistoryModal';
 import StatusBadge from '@/components/ui/StatusBadge';
 import { Lead, LeadStatus, LeadSource, PropertyType, LeadAction } from './mockLeads';
 import { ALL_REAL_STATUSES } from './leadStages';
+import { joinStages, splitStages } from '@/lib/stageFilter';
 import { leadsService, followUpsService, leadCommentsService } from '@/lib/services/crmService';
 import { duplicateLeadsService } from '@/lib/services/peopleOpsService';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -129,10 +130,34 @@ export function resolveStatusParam(raw: string | null): LeadStatus | '' {
   return v as LeadStatus;
 }
 
+type PerfScope = { user: string; kind: string; from: string; to: string; name: string };
+const PERF_KIND_TITLE: Record<string, string> = {
+  assigned: 'Assigned leads',
+  created: 'Created leads',
+  calls: 'Leads called',
+  actions: 'Leads with actions',
+  late: 'Late leads',
+};
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** `?perf=<userId>~<kind>~<from>~<to>` (all four parts validated), or null. */
+function parsePerf(raw: string | null, name: string | null): PerfScope | null {
+  if (!raw) return null;
+  const [user, kind, from, to] = raw.split('~');
+  if (!user || !UUID_RE.test(user) || !PERF_KIND_TITLE[kind] || !YMD_RE.test(from || '') || !YMD_RE.test(to || '')) return null;
+  return { user, kind, from, to, name: (name || '').slice(0, 80) };
+}
+
+/** `?stage=meeting,interested` ->"Meeting,Interested" (each part resolved like a single stage). */
+export function resolveStagesParam(raw: string | null): LeadStatus | '' {
+  if (!raw) return '';
+  return joinStages(raw.split(',').map((part) => resolveStatusParam(part)).filter(Boolean) as string[]) as LeadStatus | '';
+}
+
 export function leadMatchesFilters(lead: Partial<Lead>, f: FilterState): boolean {
   if (f.status) {
     const s = lead.status || 'Fresh Leads';
-    if (s !== f.status) return false;
+    if (!splitStages(f.status).includes(s)) return false;
   }
   if (f.search && f.search.trim()) {
     const q = f.search.trim().toLowerCase();
@@ -202,7 +227,7 @@ export default function LeadsManagementScreen({
       const p = initSearchParams;
       const urlCalled = (p.get('called') || '') as FilterState['called'];
       const urlAction = (p.get('actionTaken') || '') as FilterState['actionTaken'];
-      const urlStatus = resolveStatusParam(p.get('stage')) || resolveStatusParam(p.get('status')) || initialStatus || '';
+      const urlStatus = resolveStagesParam(p.get('stage')) || resolveStagesParam(p.get('status')) || initialStatus || '';
       return {
         search: p.get('search') || '',
         status: urlStatus,
@@ -348,6 +373,58 @@ export default function LeadsManagementScreen({
   const sortDirRef = useRef(sortDir);
   sortDirRef.current = sortDir;
 
+  // Reports → Sales Performance → "Open in Leads": ?perf=<userId>~<kind>~<from>~<to>. The list is exactly the
+  // leads behind that number (same RPC the drill-down uses), so the count on this page is the number clicked.
+  const [perfScope, setPerfScope] = useState<PerfScope | null>(() => parsePerf(initSearchParams.get('perf'), initSearchParams.get('perfName')));
+  const [scopeRows, setScopeRows] = useState<{ lead_id: string; stage: string | null }[] | null>(null);
+  const [scopeHidden, setScopeHidden] = useState(0);
+  const perfScopeRef = useRef(perfScope);
+  perfScopeRef.current = perfScope;
+  const scopeRowsRef = useRef(scopeRows);
+  scopeRowsRef.current = scopeRows;
+  useEffect(() => {
+    if (!perfScope) {
+      setScopeRows(null);
+      setScopeHidden(0);
+      return;
+    }
+    let alive = true;
+    setScopeRows(null);
+    void createClient()
+      .rpc('sales_performance_leads', { p_user: perfScope.user, p_kind: perfScope.kind, p_from: perfScope.from, p_to: perfScope.to })
+      .then(({ data, error }) => {
+        if (!alive) return;
+        if (error) {
+          toast.error(error.message);
+          setScopeRows([]);
+          return;
+        }
+        // One row per lead, first occurrence wins (the RPC lists the newest first).
+        const seen = new Set<string>();
+        const rows: { lead_id: string; stage: string | null }[] = [];
+        for (const r of (data || []) as { lead_id: string; stage: string | null }[]) {
+          if (seen.has(r.lead_id)) continue;
+          seen.add(r.lead_id);
+          rows.push({ lead_id: r.lead_id, stage: r.stage });
+        }
+        const counts: Record<string, number> = {};
+        for (const r of rows) counts[r.stage || 'Fresh Leads'] = (counts[r.stage || 'Fresh Leads'] || 0) + 1;
+        setStatusCounts(counts);
+        setScopeRows(rows);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [perfScope?.user, perfScope?.kind, perfScope?.from, perfScope?.to]);
+  const clearPerfScope = () => {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('perf');
+    url.searchParams.delete('perfName');
+    window.history.replaceState({}, '', url.toString());
+    setPerfScope(null);
+    setCurrentPage(1);
+  };
+
   // The counts query pages through every lead, so never run two at once: while one is in flight,
   // further requests collapse into a single re-run with the latest filters.
   const skipCountsRef = useRef(false);
@@ -409,9 +486,11 @@ export default function LeadsManagementScreen({
     // The stage lives in the URL as ?stage=not-interested so the view can be shared and survives a reload.
     // (?status=… is still accepted when reading, for older links.)
     // Non-standard stage names (rare dashboard deep links) are kept verbatim so a reload resolves them identically.
-    const knownStage = ([...ALL_REAL_STATUSES, 'Duplicate Leads'] as string[]).includes(filters.status);
-    if (filters.status) url.searchParams.set('stage', knownStage ? stageToParam(filters.status) : filters.status);
-    else url.searchParams.delete('stage');
+    const known = [...ALL_REAL_STATUSES, 'Duplicate Leads'] as string[];
+    const stageList = splitStages(filters.status);
+    if (stageList.length) {
+      url.searchParams.set('stage', stageList.map((s) => (known.includes(s) ? stageToParam(s) : s)).join(','));
+    } else url.searchParams.delete('stage');
     url.searchParams.delete('status');
 
     if (filters.search) url.searchParams.set('search', filters.search);
@@ -462,7 +541,7 @@ export default function LeadsManagementScreen({
     const calledParam = params.get('called') as FilterState['called'];
     const actionTakenParam = params.get('actionTaken') as FilterState['actionTaken'];
 
-    const resolved = resolveStatusParam(params.get('stage')) || resolveStatusParam(params.get('status'));
+    const resolved = resolveStagesParam(params.get('stage')) || resolveStagesParam(params.get('status'));
 
     setFilters((prev) => {
       const updated = { ...prev };
@@ -515,6 +594,35 @@ export default function LeadsManagementScreen({
   const fetchLeads = useCallback(async (overrideFilters?: FilterState) => {
     const activeFilters = overrideFilters || filtersRef.current;
     const requestId = ++fetchRef.current;
+    if (perfScopeRef.current) {
+      // Sales Performance drill-down: page through the exact lead set instead of running the normal filters.
+      const rows = scopeRowsRef.current;
+      if (!rows) {
+        if (firstLoadRef.current) setLoading(true);
+        return; // the RPC is still running; this effect re-runs when it finishes
+      }
+      try {
+        const start = Math.max(0, (currentPageRef.current - 1) * pageSizeRef.current);
+        const pageIds = rows.slice(start, start + pageSizeRef.current).map((r) => r.lead_id);
+        const list = await leadsService.getByIds(pageIds);
+        if (requestId !== fetchRef.current) return;
+        setLeads(list as Lead[]);
+        setScopeHidden(pageIds.length - list.length);
+        setTotal(rows.length);
+        setLoadError(null);
+      } catch (err: any) {
+        if (requestId !== fetchRef.current) return;
+        setLoadError(err?.message || 'Failed to load leads');
+        setLeads([]);
+        setTotal(0);
+      } finally {
+        if (requestId === fetchRef.current) {
+          setLoading(false);
+          firstLoadRef.current = false;
+        }
+      }
+      return;
+    }
     // Stage counts ignore the stage filter, page and sort: start them alongside the list (not after
     // it) and skip them when only the stage / page / sort changed.
     if (skipCountsRef.current) skipCountsRef.current = false;
@@ -590,7 +698,7 @@ export default function LeadsManagementScreen({
     }, 300);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filters, currentPage, pageSize, sortKey, sortDir, fetchLeads]);
+  }, [filters, currentPage, pageSize, sortKey, sortDir, fetchLeads, perfScope, scopeRows]);
 
   // Back from a background tab whose realtime was paused: reload once.
   useEffect(() => {
@@ -782,7 +890,7 @@ export default function LeadsManagementScreen({
       await leadsService.updateStatus(id, newStatus);
       // An active status filter (e.g. Cold Calls) must stop showing the lead the
       // moment it no longer matches, without waiting for a refetch.
-      if (filters.status && filters.status !== newStatus) {
+      if (filters.status && !splitStages(filters.status).includes(newStatus)) {
         setLeads((prev) => prev.filter((l) => l.id !== id));
         setTotal((t) => Math.max(0, t - 1));
         setSelectedIds((prev) => {
@@ -1079,7 +1187,7 @@ export default function LeadsManagementScreen({
       const ok = new Set(okIds);
       // Same rule as the single-lead change: with a status filter active, leads that no
       // longer match leave the list immediately.
-      if (filters.status && filters.status !== newStatus) {
+      if (filters.status && !splitStages(filters.status).includes(newStatus)) {
         setLeads((prev) => prev.filter((l) => !ok.has(l.id)));
         setTotal((n) => Math.max(0, n - okIds.length));
       } else {
@@ -1839,6 +1947,24 @@ export default function LeadsManagementScreen({
         onClearAll={clearFilters}
       />
       </div>
+
+      {perfScope && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 px-4 py-2.5 text-sm">
+          <span className="font-semibold text-foreground">
+            Sales Performance · {PERF_KIND_TITLE[perfScope.kind] || perfScope.kind}
+            {perfScope.name ? ` · ${perfScope.name}` : ''}
+          </span>
+          <span className="text-muted-foreground">
+            {perfScope.kind === 'late' ? 'right now' : `${perfScope.from} → ${perfScope.to}`} ·{' '}
+            {scopeRows ? `${scopeRows.length.toLocaleString()} lead${scopeRows.length === 1 ? '' : 's'}` : 'loading…'}
+            {scopeHidden > 0 ? ` (${scopeHidden} on this page not visible to you)` : ''}
+          </span>
+          <span className="text-xs text-muted-foreground">Other filters are paused while this view is open.</span>
+          <button type="button" onClick={clearPerfScope} className="ms-auto rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold hover:bg-muted">
+            Show all leads
+          </button>
+        </div>
+      )}
 
       <div className="hidden sm:block">
       <LeadsStatusStrip

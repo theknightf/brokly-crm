@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { isAdminRole } from '@/lib/roles';
+import { applyStageFilter } from '@/lib/stageFilter';
 
 export const dynamic = 'force-dynamic';
 
@@ -119,7 +120,7 @@ export async function GET(request: Request) {
     const q = search.trim();
     query = query.or(`name.ilike.%${q}%,phone.ilike.%${q}%,email.ilike.%${q}%,project.ilike.%${q}%`);
   }
-  if (stage) query = query.eq('crm_status', stage);
+  if (stage) query = applyStageFilter(query, 'crm_status', stage);
   if (assignedTo) query = query.eq('assigned_to', assignedTo);
 
   const from = (page - 1) * pageSize;

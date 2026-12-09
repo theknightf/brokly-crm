@@ -7,6 +7,7 @@ import { emitFollowUpsChanged } from '@/lib/followUpEvents';
 import { isAdminRole } from '@/lib/roles';
 import { applyLeadSearch } from '@/lib/leadSearch';
 import { cairoBound } from '@/lib/cairoTime';
+import { applyStageFilter } from '@/lib/stageFilter';
 
 export function getLocalTodayDateString(): string {
   const d = new Date();
@@ -548,7 +549,7 @@ async function applyLeadFilters(
       .lt('follow_up_due', todayCairo)
       .not('crm_status', 'in', '("Done Deal","Won","Lost","Cancellation","Not Interested","Duplicate Leads","Wrong Number","Closed Number","Low Budget")');
   }
-  if (status && !options.excludeStatus) query = query.eq('crm_status', status);
+  if (status && !options.excludeStatus) query = applyStageFilter(query, 'crm_status', status);
   if (source) query = query.eq('source', source);
   if (agent) {
     try {
@@ -1636,7 +1637,7 @@ export const leadsService = {
               .from('leads')
               .select('*, assigned_to_profile:user_profiles!leads_assigned_to_fkey(id, full_name)', { count: 'exact' });
             if (q) retryQuery = applyLeadSearch(retryQuery, q);
-            if (status) retryQuery = retryQuery.eq('crm_status', status);
+            if (status) retryQuery = applyStageFilter(retryQuery, 'crm_status', status);
             if (source) retryQuery = retryQuery.eq('source', source);
             if (agent) retryQuery = retryQuery.eq('agent', agent);
             if (project) retryQuery = retryQuery.eq('project', project);
@@ -1687,6 +1688,23 @@ export const leadsService = {
       if (isSchemaError(err)) throw err;
       throw err;
     }
+  },
+
+  /** A specific set of leads, returned in the order of `ids` (Sales Performance → "Open in Leads"). Leads the
+   *  caller may not see (RLS) are simply missing from the result. */
+  async getByIds(ids: string[]) {
+    const supabase = createClient();
+    if (!ids.length) return [];
+    const { data, error } = await supabase
+      .from('leads')
+      .select('*, assigned_to_profile:user_profiles!leads_assigned_to_fkey(id, full_name), lead_assignees(id, user_id, assigned_at, user_profiles:user_profiles!lead_assignees_user_id_fkey(id, full_name))')
+      .in('id', ids);
+    if (error) throw new Error(error.message || 'Failed to load leads');
+    const byId = new Map<string, any>((data || []).map((r: any) => [r.id, r]));
+    return ids
+      .map((id) => byId.get(id))
+      .filter(Boolean)
+      .map((row: any) => ({ ...rowToLead(row), hasBeenCalled: Boolean(row.last_contact || row.last_action_at) }));
   },
 
   /** Recent leads only (used by the dashboard activity feed). */

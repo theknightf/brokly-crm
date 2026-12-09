@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { useUrlParam } from '@/hooks/useUrlParam';
 import { Trophy, Circle, Loader2, RefreshCw, Zap, ChevronDown } from 'lucide-react';
 
 type Period = 'day' | 'week' | 'month' | 'total';
@@ -74,7 +75,7 @@ function RankBadge({ rank }: { rank: number }) {
 }
 
 export default function Leaderboard() {
-  const [period, setPeriod] = useState<Period>('week');
+  const [period, setPeriod] = useUrlParam<Period>('lb', 'week', ['day', 'week', 'month', 'total']);
   const [expanded, setExpanded] = useState(true);
   const [rows, setRows] = useState<Row[]>([]);
   const [onlineCount, setOnlineCount] = useState(0);

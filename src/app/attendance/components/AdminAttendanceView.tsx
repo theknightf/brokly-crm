@@ -906,6 +906,7 @@ export default function AdminAttendanceView() {
                       <div className="flex items-center gap-1 mt-1">
                         <button onClick={()=> openLeavePerm(r.user.id, selectedDay)} className="text-primary hover:underline text-xs">+إذن/إجازة</button>
                         {selectedDay===todayLocal() && !r.rec?.check_in_time ? <button onClick={()=> handleQuickAction('checkin', r.user, selectedDay)} className="h-6 px-2 rounded-full bg-primary text-primary-foreground text-[11px] font-bold">حضور</button> : null}
+                        {selectedDay<todayLocal() ? <button onClick={()=> setEditUser(r.user)} className="h-6 px-2 rounded-full border border-border text-foreground text-[11px] font-bold hover:bg-muted">{r.rec?.check_in_time ? 'تعديل' : 'تسجيل حضور'}</button> : null}
                       </div>
                     </td>
                   </tr>

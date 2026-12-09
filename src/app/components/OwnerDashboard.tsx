@@ -1,5 +1,6 @@
 'use client';
 import React, { useCallback, useEffect, useState } from 'react';
+import { useUrlParam } from '@/hooks/useUrlParam';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -137,7 +138,7 @@ function StatCard({
 export default function OwnerDashboard() {
   const router = useRouter();
   const [data, setData] = useState<DashboardData | null>(null);
-  const [range, setRange] = useState<'week' | 'month'>('week');
+  const [range, setRange] = useUrlParam<'week' | 'month'>('range', 'week', ['week', 'month']);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
 

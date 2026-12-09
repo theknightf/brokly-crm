@@ -77,6 +77,9 @@ export default function ManualAttendanceModal({
         .then((r) => r.json())
         .catch(() => null);
       const rec = (dayRes?.attendance || []).find((x: any) => x.user_id === editUserId);
+      // Switching to another day must not keep the previous day's times.
+      setCheckIn(officeCfg.start);
+      setCheckOut('');
       if (rec) {
         if (rec.check_in_time) {
           const d = new Date(rec.check_in_time);
@@ -100,6 +103,14 @@ export default function ManualAttendanceModal({
   const submit = async () => {
     if (!userId) {
       toast.error('Select an employee');
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      toast.error('Pick a date');
+      return;
+    }
+    if (date > todayLocal()) {
+      toast.error('Attendance cannot be added for a future date');
       return;
     }
     const checkInISO = buildISO(date, checkIn);

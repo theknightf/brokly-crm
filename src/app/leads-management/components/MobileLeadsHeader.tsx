@@ -4,6 +4,7 @@ import { Download, Plus, Search, SlidersHorizontal, Upload, X } from 'lucide-rea
 import { useLanguage } from '@/contexts/LanguageContext';
 import type { FilterState } from './LeadsManagementScreen';
 import { ALL_REAL_STATUSES } from './leadStages';
+import { joinStages, splitStages } from '@/lib/stageFilter';
 
 /**
  * Phone-only header of the Leads screen (rendered inside `sm:hidden`): title + count, add / import / export,
@@ -41,7 +42,8 @@ export default function MobileLeadsHeader({
 }) {
   const { t } = useLanguage();
   const allCount = Object.values(statusCounts || {}).reduce((a, b) => a + (Number(b) || 0), 0) || total;
-  const stages = ALL_REAL_STATUSES.filter((s) => (statusCounts?.[s] || 0) > 0 || filters.status === s);
+  const picked = splitStages(filters.status);
+  const stages = ALL_REAL_STATUSES.filter((s) => (statusCounts?.[s] || 0) > 0 || picked.includes(s));
   const anyFilter = activeFilterCount > 0 || !!filters.search || !!filters.status;
 
   const chip = (active: boolean) =>
@@ -126,9 +128,9 @@ export default function MobileLeadsHeader({
             key={s}
             type="button"
             role="tab"
-            aria-selected={filters.status === s}
-            onClick={() => onStage((filters.status === s ? '' : s) as FilterState['status'])}
-            className={chip(filters.status === s)}
+            aria-selected={picked.includes(s)}
+            onClick={() => onStage(joinStages(picked.includes(s) ? picked.filter((x) => x !== s) : [...picked, s]) as FilterState['status'])}
+            className={chip(picked.includes(s))}
           >
             {s} <span className="tabular-nums opacity-80">{(statusCounts?.[s] || 0).toLocaleString()}</span>
           </button>

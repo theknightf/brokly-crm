@@ -4,6 +4,8 @@ import { ChevronDown, LayoutGrid, List, Search, SlidersHorizontal, X } from 'luc
 import { FilterState } from './LeadsManagementScreen';
 import { LeadFilterOptions, activityOf, applyActivity, activityRange, ACTIVITY_OPTIONS } from './LeadsFilters';
 import { useLanguage } from '@/contexts/LanguageContext';
+import StageMultiSelect from '@/components/ui/StageMultiSelect';
+import { joinStages, splitStages } from '@/lib/stageFilter';
 
 interface LeadsToolbarProps {
   filters: FilterState;
@@ -69,11 +71,11 @@ export default function LeadsToolbar({
     : '';
 
   const chips: { key: string; label: string; onRemove: () => void }[] = [];
-  if (filters.status)
+  for (const stage of splitStages(filters.status))
     chips.push({
-      key: 'status',
-      label: `${t('leads.status')}: ${filters.status}`,
-      onRemove: () => onChange({ ...filters, status: '' }),
+      key: `status-${stage}`,
+      label: `${t('leads.status')}: ${stage}`,
+      onRemove: () => onChange({ ...filters, status: joinStages(splitStages(filters.status).filter((s) => s !== stage)) as FilterState['status'] }),
     });
   if (filters.agent)
     chips.push({
@@ -148,21 +150,16 @@ export default function LeadsToolbar({
           />
         </div>
 
-        <ToolbarSelect
+        {/* Multi-select: chips for the picked stages are shown in the active-filter row below. */}
+        <StageMultiSelect
           label={t('leads.status')}
+          placeholder={t('leads.allStatuses')}
           value={filters.status}
+          options={options.statusOptions}
+          showChips={false}
           onChange={(v) => onChange({ ...filters, status: v as FilterState['status'] })}
-        >
-          <option value="">{t('leads.allStatuses')}</option>
-          {options.statusOptions.map((s) => (
-            <option key={`tb-status-${s}`} value={s}>
-              {s}
-            </option>
-          ))}
-          {filters.status && !options.statusOptions.includes(filters.status) && (
-            <option value={filters.status}>{filters.status}</option>
-          )}
-        </ToolbarSelect>
+          className="min-w-[150px]"
+        />
 
         <ToolbarSelect
           label={t('leads.agent')}

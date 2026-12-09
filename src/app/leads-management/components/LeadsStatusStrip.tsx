@@ -4,6 +4,7 @@ import { FilterState } from './LeadsManagementScreen';
 import { PIPELINE_STAGES, OUTCOME_STAGES } from './leadStages';
 import { accentFor } from '@/app/components/KpiCardsGrid';
 import { useLanguage } from '@/contexts/LanguageContext';
+import { joinStages, splitStages } from '@/lib/stageFilter';
 
 interface LeadsStatusStripProps {
   filters: FilterState;
@@ -52,13 +53,15 @@ export default function LeadsStatusStrip({ filters, statusCounts, total, onSelec
         {count(allCount, !filters.status)}
       </button>
       {[...PIPELINE_STAGES, ...OUTCOME_STAGES].map((stage) => {
-        const active = filters.status === stage;
+        const picked = splitStages(filters.status);
+        const active = picked.includes(stage);
         const accent = accentFor(stage);
         return (
           <button
             key={stage}
             type="button"
-            onClick={() => onSelect(active ? '' : stage)}
+            // Click toggles the stage in the multi-selection (a single click on a fresh page still selects just that stage).
+            onClick={() => onSelect(joinStages(active ? picked.filter((s) => s !== stage) : [...picked, stage]) as FilterState['status'])}
             aria-pressed={active}
             className={`${pill(active)} snap-start`}
           >

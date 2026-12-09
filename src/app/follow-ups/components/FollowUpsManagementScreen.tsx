@@ -22,6 +22,8 @@ import {
 import { toast } from 'sonner';
 
 import Modal from '@/components/ui/Modal';
+import StageMultiSelect from '@/components/ui/StageMultiSelect';
+import { splitStages } from '@/lib/stageFilter';
 import { isAdminRole } from '@/lib/roles';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePwaAgentRestriction } from '@/hooks/usePwaAgentRestriction';
@@ -47,7 +49,7 @@ import {
 /* ───────────────────────────────────────────────────────────────────────────
    Follow-ups page.
    - One data source (GET /api/follow-ups: only live follow-ups + history), refreshed silently in the background.
-   - Tabs split by time (Overdue / Today / Upcoming / All open / Done); filters apply first so every count matches.
+   - Tabs split by time (Late / Today / Upcoming / All open / Done); filters apply first so every count matches.
    - Two views of the same list: Queue (action cockpit, ordered by momentum) and Table (dense, bulk triage).
    - All writes go through followUpOps, which keeps the lead's follow-up date and the follow-up row in sync.
    ─────────────────────────────────────────────────────────────────────────── */
@@ -70,7 +72,7 @@ interface Filters {
 const EMPTY: Filters = { q: '', agent: '', stage: '', priority: '', type: '', from: '', to: '', sort: 'due-asc' };
 const TABS: Tab[] = ['overdue', 'today', 'upcoming', 'open', 'done'];
 const TAB_LABEL: Record<Tab, string> = {
-  overdue: 'Overdue',
+  overdue: 'Late',
   today: 'Today',
   upcoming: 'Upcoming',
   open: 'All open',
@@ -248,7 +250,7 @@ export default function FollowUpsManagementScreen() {
       )
         return false;
       if (filters.agent && (f.agent || '') !== filters.agent) return false;
-      if (filters.stage && (f.leadStatus || '') !== filters.stage) return false;
+      if (filters.stage && !splitStages(filters.stage).includes(f.leadStatus || '')) return false;
       if (filters.priority && f.priority !== filters.priority) return false;
       if (filters.type && f.type !== filters.type) return false;
       const d = day(f.dueDate);
@@ -356,7 +358,7 @@ export default function FollowUpsManagementScreen() {
 
   /* ── render ──────────────────────────────────────────────────────────── */
   const kpis: { tab: Tab; label: string; icon: React.ReactNode; tone: string }[] = [
-    { tab: 'overdue', label: 'Overdue', icon: <AlertCircle size={17} />, tone: 'text-red-500 bg-red-500/10' },
+    { tab: 'overdue', label: 'Late', icon: <AlertCircle size={17} />, tone: 'text-red-500 bg-red-500/10' },
     { tab: 'today', label: 'Due today', icon: <Clock size={17} />, tone: 'text-amber-600 bg-amber-500/10' },
     { tab: 'upcoming', label: 'Upcoming', icon: <CalendarDays size={17} />, tone: 'text-sky-600 bg-sky-500/10' },
     { tab: 'done', label: 'Done', icon: <CheckCircle2 size={17} />, tone: 'text-emerald-600 bg-emerald-500/10' },
@@ -492,14 +494,12 @@ export default function FollowUpsManagementScreen() {
               </option>
             ))}
           </select>
-          <select className="input-base" value={filters.stage} onChange={(e) => setFilters((p) => ({ ...p, stage: e.target.value }))} aria-label="Lead stage">
-            <option value="">All stages</option>
-            {stageOptions.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
+          <StageMultiSelect
+            label="Lead stage"
+            value={filters.stage}
+            options={stageOptions}
+            onChange={(v) => setFilters((p) => ({ ...p, stage: v }))}
+          />
           <select
             className="input-base"
             value={filters.priority}

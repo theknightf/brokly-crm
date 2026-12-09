@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   Settings,
+  Plug,
   User,
   Bell,
   Shield,
@@ -22,8 +23,9 @@ import { useTheme } from '@/contexts/ThemeContext';
 import { createClient } from '@/lib/supabase/client';
 import { toast } from 'sonner';
 import { isAdminRole } from '@/lib/roles';
+import ConnectedPagesPanel from '@/components/integrations/ConnectedPagesPanel';
 
-type SettingsTab = 'profile' | 'notifications' | 'appearance' | 'security' | 'brokerage';
+type SettingsTab = 'profile' | 'notifications' | 'appearance' | 'security' | 'brokerage' | 'integrations';
 
 const TABS: { key: SettingsTab; label: string; icon: React.ReactNode; description: string }[] = [
   {
@@ -49,6 +51,12 @@ const TABS: { key: SettingsTab; label: string; icon: React.ReactNode; descriptio
     label: 'Appearance',
     icon: <Palette size={16} />,
     description: 'Theme and display preferences',
+  },
+  {
+    key: 'integrations',
+    label: 'Integrations',
+    icon: <Plug size={16} />,
+    description: 'Connect your Facebook Pages and Instagram',
   },
   {
     key: 'security',
@@ -611,7 +619,12 @@ function SecurityTab({ user }: { user: any }) {
 // ─── Main Settings Screen ─────────────────────────────────────────────────────
 export default function SettingsScreen() {
   const { user, profile } = useAuth();
+  // ?tab=integrations opens Integrations directly (Facebook login returns here; the Flutter app opens this URL in a web view).
   const [activeTab, setActiveTab] = useState<SettingsTab>('profile');
+  useEffect(() => {
+    const t = new URLSearchParams(window.location.search).get('tab');
+    if (TABS.some((x) => x.key === t)) setActiveTab(t as SettingsTab);
+  }, []);
 
   return (
     <div className="flex flex-col h-full bg-background">
@@ -665,6 +678,7 @@ export default function SettingsScreen() {
           {activeTab === 'notifications' && <NotificationsTab />}
           {activeTab === 'appearance' && <AppearanceTab />}
           {activeTab === 'security' && <SecurityTab user={user} />}
+          {activeTab === 'integrations' && <ConnectedPagesPanel mode="agent" />}
         </div>
       </div>
     </div>

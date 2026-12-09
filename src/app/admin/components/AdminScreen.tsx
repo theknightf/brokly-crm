@@ -28,6 +28,7 @@ import {
   Palmtree,
   Target,
   Repeat,
+  Plug,
   Shirt,
   BarChart3,
 } from 'lucide-react';
@@ -55,6 +56,7 @@ const LeaveTab = lazyTab(() => import('./LeaveTab'));
 const KpiTargetsTab = lazyTab(() => import('./KpiTargetsTab'));
 const TasksTab = lazyTab(() => import('./TasksTab'));
 const RotationTab = lazyTab(() => import('./RotationTab'));
+const ConnectedPagesPanel = lazyTab(() => import('@/components/integrations/ConnectedPagesPanel'));
 const UnifiedMasterDashboard = lazyTab(() => import('@/app/components/UnifiedMasterDashboard'));
 
 type TabKey =
@@ -74,7 +76,8 @@ type TabKey =
   | 'leave'
   | 'kpiTargets'
   | 'tasks'
-  | 'rotation';
+  | 'rotation'
+  | 'connectedPages';
 
 interface AdminItem {
   id: string;
@@ -187,6 +190,12 @@ const TABS: { key: TabKey; label: string; icon: React.ReactNode; description: st
     icon: <Repeat size={16} />,
     description: 'Auto-reassign inactive leads to available agents',
   },
+  {
+    key: 'connectedPages',
+    label: 'Connected Pages',
+    icon: <Plug size={16} />,
+    description: 'Facebook / Instagram pages each agent connected',
+  },
 ];
 
 // Keep the most frequently used admin workflows at the top of the rail.
@@ -204,6 +213,7 @@ const TAB_ORDER: TabKey[] = [
   // Operations
   'tasks',
   'rotation',
+  'connectedPages',
   'emailTemplates',
   // CRM setup
   'leadSources',
@@ -402,6 +412,7 @@ export default function AdminScreen() {
         | 'kpiTargets'
         | 'tasks'
         | 'rotation'
+        | 'connectedPages'
       >,
       AdminItem[]
     >
@@ -496,7 +507,8 @@ export default function AdminScreen() {
     activeTab === 'leave' ||
     activeTab === 'kpiTargets' ||
     activeTab === 'tasks' ||
-    activeTab === 'rotation';
+    activeTab === 'rotation' ||
+    activeTab === 'connectedPages';
   // The lists (sources, stages, areas, priorities, developers) are fetched the first time one of those tabs opens,
   // not when the page loads, so the heavy tabs (users, payroll, activity…) open without waiting for them.
   const settingsLoadedRef = useRef(false);
@@ -521,6 +533,7 @@ export default function AdminScreen() {
           | 'kpiTargets'
           | 'tasks'
           | 'rotation'
+          | 'connectedPages'
         >
       ] || []
     : [];
@@ -768,6 +781,7 @@ export default function AdminScreen() {
                       | 'kpiTargets'
                       | 'tasks'
                       | 'rotation'
+                      | 'connectedPages'
                     >
                   ] || []
                 ).length;
@@ -788,6 +802,7 @@ export default function AdminScreen() {
                       | 'kpiTargets'
                       | 'tasks'
                       | 'rotation'
+                      | 'connectedPages'
                     >
                   ] || []
                 ).filter((i) => i.active).length;
@@ -862,6 +877,8 @@ export default function AdminScreen() {
             <KpiTargetsTab />
           ) : activeTab === 'tasks' ? (
             <TasksTab />
+          ) : activeTab === 'connectedPages' ? (
+            <ConnectedPagesPanel mode="admin" />
           ) : activeTab === 'rotation' ? (
             <RotationTab />
           ) : loading ? (

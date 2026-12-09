@@ -7,6 +7,7 @@ import { createClient } from '@/lib/supabase/client';
 import { cairoDay, fmtDate, fmtDateTime } from '@/lib/cairoDate';
 import { exportSalesPerformancePdf } from '@/lib/salesPerformancePdf';
 import { StatusPill } from '@/components/ui/StatusPill';
+import { useUrlState } from '@/hooks/useUrlState';
 
 /**
  * Reports → Sales Performance (أداء المبيعات): one row per sales person for a date range.
@@ -50,12 +51,27 @@ type DrillRow = { lead_id: string; name: string | null; phone: string | null; st
 
 export default function SalesPerformanceScreen() {
   const today = cairoDay();
-  const [from, setFrom] = useState(addDays(today, -6));
-  const [to, setTo] = useState(today);
+  // The applied range, the sort and the open drill-down live in the address bar, so going back from a lead
+  // (or a refresh) brings this page back exactly as it was.
+  const [url, setUrl] = useUrlState({ from: '', to: '', sort: 'actions', dir: 'desc', d: '' });
+  const isYmd = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+  const appliedFrom = isYmd(url.from) ? url.from : addDays(today, -6);
+  const appliedTo = isYmd(url.to) ? url.to : today;
+  // Draft values of the date inputs; they only become the applied range on Apply / a preset.
+  const [from, setFrom] = useState(appliedFrom);
+  const [to, setTo] = useState(appliedTo);
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
-  const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({ key: 'actions', dir: 'desc' });
-  const [drill, setDrill] = useState<Drill>(null);
+  const sort: { key: SortKey; dir: 'asc' | 'desc' } = {
+    key: COLUMNS.some((c) => c.key === url.sort) ? (url.sort as SortKey) : 'actions',
+    dir: url.dir === 'asc' ? 'asc' : 'desc',
+  };
+  const drill: Drill = useMemo(() => {
+    const [uid, kind] = url.d.split('~');
+    const user = rows.find((r) => r.user_id === uid);
+    return user && (NUMBER_KINDS as string[]).includes(kind) ? { user, kind: kind as Kind } : null;
+  }, [url.d, rows]);
+  const setDrill = (d: Drill) => setUrl({ d: d ? `${d.user.user_id}~${d.kind}` : '' }, d ? { push: true } : undefined);
 
   const load = useCallback(async (f: string, t: string) => {
     if (!f || !t || f > t) {
@@ -74,16 +90,27 @@ export default function SalesPerformanceScreen() {
     }
   }, []);
 
+  // Load whenever the applied range changes (first visit, Apply, preset, or back/forward in the browser).
   useEffect(() => {
-    void load(from, to);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    setFrom(appliedFrom);
+    setTo(appliedTo);
+    void load(appliedFrom, appliedTo);
+  }, [appliedFrom, appliedTo, load]);
+
+  const commit = (f: string, t: string) => {
+    if (!f || !t || f > t) {
+      toast.error('Pick a valid date range');
+      return;
+    }
+    if (f === appliedFrom && t === appliedTo) void load(f, t); // same range: just refresh
+    else setUrl({ from: f, to: t });
+  };
 
   const preset = (days: number | 'month') => {
     const f = days === 'month' ? `${today.slice(0, 8)}01` : addDays(today, -(days - 1));
     setFrom(f);
     setTo(today);
-    void load(f, today);
+    commit(f, today);
   };
 
   const sorted = useMemo(() => {
@@ -114,7 +141,7 @@ export default function SalesPerformanceScreen() {
   );
 
   const toggleSort = (key: SortKey) =>
-    setSort((s) => (s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: key === 'full_name' ? 'asc' : 'desc' }));
+    setUrl(sort.key === key ? { sort: key, dir: sort.dir === 'asc' ? 'desc' : 'asc' } : { sort: key, dir: key === 'full_name' ? 'asc' : 'desc' });
 
   return (
     <div className="space-y-5">
@@ -140,7 +167,7 @@ export default function SalesPerformanceScreen() {
           To
           <input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} className="input-base mt-1 block h-11" />
         </label>
-        <button type="button" onClick={() => void load(from, to)} disabled={loading} className="btn-primary inline-flex h-11 items-center gap-2">
+        <button type="button" onClick={() => commit(from, to)} disabled={loading} className="btn-primary inline-flex h-11 items-center gap-2">
           {loading ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />} Apply
         </button>
         <button
@@ -231,7 +258,7 @@ export default function SalesPerformanceScreen() {
         Assigned = leads given to them in the period · Created = leads they added themselves in the period · Duplicate = duplicate attempts in the period on leads they own · Actions = same rule as the dashboard leaderboard · Late = overdue right now (not tied to the dates).
       </p>
 
-      {drill && <DrillModal drill={drill} from={from} to={to} onClose={() => setDrill(null)} />}
+      {drill && <DrillModal drill={drill} from={appliedFrom} to={appliedTo} onClose={() => setDrill(null)} />}
     </div>
   );
 }
@@ -278,10 +305,12 @@ function DrillModal({ drill, from, to, onClose }: { drill: { user: Row; kind: Ki
     };
   }, [drill, from, to]);
 
-  // Leads page deep links that match the number where the Leads page supports it.
-  const agent = encodeURIComponent(drill.user.full_name);
+  // "Open in Leads" carries the person, the column and the date range; the Leads page loads exactly the leads
+  // behind this number (same RPC), so the count there is the number that was clicked.
   const leadsLink =
-    drill.kind === 'duplicates' ? '/duplicates' : drill.kind === 'late' ? `/leads-management?agent=${agent}&overdue=1` : `/leads-management?agent=${agent}`;
+    drill.kind === 'duplicates'
+      ? '/duplicates'
+      : `/leads-management?${new URLSearchParams({ perf: [drill.user.user_id, drill.kind, from, to].join('~'), perfName: drill.user.full_name }).toString()}`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-6" onClick={onClose} role="dialog" aria-modal="true">
@@ -295,12 +324,9 @@ function DrillModal({ drill, from, to, onClose }: { drill: { user: Row; kind: Ki
               {drill.kind === 'late' ? 'Right now' : `${fmtDate(from)} – ${fmtDate(to)}`} · {list ? `${list.length} lead${list.length === 1 ? '' : 's'}` : 'Loading…'}
             </p>
           </div>
-          {/* The Leads page filters by owner, which would not match "created by", so no shortcut for that column. */}
-          {drill.kind !== 'created' && (
-            <Link href={leadsLink} className="btn-secondary inline-flex h-10 items-center gap-1.5 text-sm">
-              {drill.kind === 'duplicates' ? 'Open Duplicates' : 'Open in Leads'} <ExternalLink size={14} />
-            </Link>
-          )}
+          <Link href={leadsLink} className="btn-secondary inline-flex h-10 items-center gap-1.5 text-sm">
+            {drill.kind === 'duplicates' ? 'Open Duplicates' : 'Open in Leads'} <ExternalLink size={14} />
+          </Link>
           <button type="button" onClick={onClose} aria-label="Close" className="flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground hover:bg-muted">
             <X size={18} />
           </button>

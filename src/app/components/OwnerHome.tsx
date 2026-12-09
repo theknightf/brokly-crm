@@ -1,5 +1,6 @@
 'use client';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useUrlParam } from '@/hooks/useUrlParam';
 import { Users, UserCheck, UserX, Clock, Handshake, Target, RefreshCw, Trophy, ExternalLink } from 'lucide-react';
 import KpiCardsGrid from '@/app/components/KpiCardsGrid';
 import DailyLeaderboard from '@/app/components/DailyLeaderboard';
@@ -28,7 +29,7 @@ export default function OwnerHome() {
   const { user, profile, loading: authLoading } = useAuth();
   const { lang } = useLanguage();
   const ar = lang === 'ar';
-  const [range, setRange] = useState<'week' | 'month'>('week');
+  const [range, setRange] = useUrlParam<'week' | 'month'>('range', 'week', ['week', 'month']);
   const [data, setData] = useState<UnifiedData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');

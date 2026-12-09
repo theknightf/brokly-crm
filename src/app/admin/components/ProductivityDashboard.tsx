@@ -1,5 +1,6 @@
 'use client';
 import React, { useState, useEffect, useCallback } from 'react';
+import { useUrlParam } from '@/hooks/useUrlParam';
 import {
   Trophy,
   Wifi,
@@ -104,9 +105,9 @@ export default function ProductivityDashboard() {
   const [report, setReport] = useState<ReportData | null>(null);
   const [loading, setLoading] = useState(true);
   const [reportLoading, setReportLoading] = useState(false);
-  const [period, setPeriod] = useState<PeriodKey>('day');
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
+  const [period, setPeriod] = useUrlParam<PeriodKey>('p_period', 'day', ['day', 'week', 'month', 'range']);
+  const [from, setFrom] = useUrlParam<string>('p_from', '');
+  const [to, setTo] = useUrlParam<string>('p_to', '');
   const [refreshKey, setRefreshKey] = useState(0);
   const [rtStatus, setRtStatus] = useState<'live' | 'polling'>('polling');
 
