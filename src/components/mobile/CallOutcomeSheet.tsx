@@ -193,6 +193,9 @@ interface CallOutcomeSheetProps {
    *  estimate real call length via the visibilitychange gap, so managers can
    *  spot suspiciously short "completed" calls. */
   initiatedAt?: number;
+  /** Seconds the app spent in the background since the call button was tapped (see useCallOutcome). On an iPhone PWA
+   *  this is the only available measure of call length: iOS gives web apps no access to the phone's call history. */
+  getAwaySeconds?: () => number;
 }
 
 const SHORT_CALL_SECONDS = 8;
@@ -204,7 +207,21 @@ export function CallOutcomeSheet({
   onClose,
   onSaved,
   initiatedAt,
+  getAwaySeconds,
 }: CallOutcomeSheetProps) {
+  // Live measured call time: refreshed whenever the app comes back to the foreground while the sheet is open.
+  const [awaySeconds, setAwaySeconds] = useState(() => (getAwaySeconds ? getAwaySeconds() : 0));
+  useEffect(() => {
+    if (!getAwaySeconds) return;
+    const refresh = () => setAwaySeconds(getAwaySeconds());
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('pageshow', refresh);
+    return () => {
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('pageshow', refresh);
+    };
+  }, [getAwaySeconds]);
   const [outcome, setOutcome] = useState<CallOutcome | null>(null);
   const [direction, setDirection] = useState<'outgoing' | 'incoming'>('outgoing');
   const [callbackDays, setCallbackDays] = useState(3);
@@ -303,7 +320,10 @@ export function CallOutcomeSheet({
   const save = async () => {
     if (!outcome || saving) return;
     setSaving(true);
-    const durationSeconds = Math.max(0, Math.round((Date.now() - startedAtRef.current) / 1000));
+    // Measured time away from the app (the call itself). Without a measurement (no background event) the old
+    // behaviour stays: seconds the sheet was open.
+    const measured = getAwaySeconds ? getAwaySeconds() : null;
+    const durationSeconds = measured != null ? Math.max(0, measured) : Math.max(0, Math.round((Date.now() - startedAtRef.current) / 1000));
     const estimatedDurationSeconds = initiatedAt
       ? Math.max(0, Math.round((Date.now() - initiatedAt) / 1000))
       : durationSeconds;
@@ -490,6 +510,15 @@ export function CallOutcomeSheet({
               Log the outcome of your {channel === 'Call' ? 'call' : 'WhatsApp'} with{' '}
               {item.contactName}.
             </p>
+            {channel === 'Call' && getAwaySeconds && (
+              <p className="text-xs mt-1 font-semibold text-foreground">
+                {awaySeconds > 0 ? (
+                  <>Call time: {Math.floor(awaySeconds / 60)}:{String(awaySeconds % 60).padStart(2, '0')} <span className="font-normal text-muted-foreground">(measured, includes ringing)</span></>
+                ) : (
+                  <span className="text-amber-600">No call time measured (the app never went to the background)</span>
+                )}
+              </p>
+            )}
           </div>
           <button
             onClick={onClose}
@@ -699,7 +728,41 @@ export function useCallOutcome() {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [target, setTarget] = useState<CallItemTarget | null>(null);
 
+  // Time spent in the background since the last tap on Call: on an iPhone the dialer takes over the screen, so the
+  // PWA is hidden for the whole call. Accumulated here so it survives the sheet opening before or after the call.
+  const armedRef = useRef(false);
+  const hiddenAtRef = useRef<number | null>(null);
+  const awayMsRef = useRef(0);
+  const getAwaySeconds = useCallback(() => {
+    let ms = awayMsRef.current;
+    if (hiddenAtRef.current != null) ms += Date.now() - hiddenAtRef.current;
+    return Math.round(ms / 1000);
+  }, []);
+  useEffect(() => {
+    const hide = () => {
+      if (armedRef.current && hiddenAtRef.current == null) hiddenAtRef.current = Date.now();
+    };
+    const show = () => {
+      if (armedRef.current && hiddenAtRef.current != null) {
+        awayMsRef.current += Date.now() - hiddenAtRef.current;
+        hiddenAtRef.current = null;
+      }
+    };
+    const onVisibility = () => (document.visibilityState === 'hidden' ? hide() : show());
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', hide);
+    window.addEventListener('pageshow', show);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', hide);
+      window.removeEventListener('pageshow', show);
+    };
+  }, []);
+
   const arm = useCallback((item: CallItem, channel: CallChannel, direction: Direction = 'outgoing') => {
+    armedRef.current = true;
+    hiddenAtRef.current = null;
+    awayMsRef.current = 0;
     pendingRef.current = { item, channel, direction };
     // Fallback: on desktop (or when the phone dialer never triggers a
     // visibility event) show the sheet shortly after the tap so the popup
@@ -739,6 +802,7 @@ const sheet = target ? (
     item={target.item}
     channel={target.channel}
     direction={target.direction}
+    getAwaySeconds={getAwaySeconds}
     onClose={() => setTarget(null)}
   />
 ) : null;
