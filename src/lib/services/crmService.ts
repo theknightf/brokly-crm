@@ -423,7 +423,7 @@ export interface LeadQueryFilters {
   overdue?: boolean;
   priority?: string;
   /** Date filter on the lead itself: which date ('created' | 'assigned') and an inclusive Cairo-day range. */
-  dateField?: '' | 'created' | 'assigned';
+  dateField?: '' | 'created' | 'assigned' | 'action';
   dateFrom?: string;
   dateTo?: string;
   /** Text to find inside the lead's notes / note entries / comments. */
@@ -592,7 +592,7 @@ async function applyLeadFilters(
   if (propertyType) query = query.eq('property_type', propertyType);
 
   if (dateFrom || dateTo) {
-    const col = dateField === 'assigned' ? 'assigned_at' : 'created_at';
+    const col = dateField === 'assigned' ? 'assigned_at' : dateField === 'action' ? 'last_real_action_at' : 'created_at';
     if (dateFrom) query = query.gte(col, cairoBound(dateFrom, false));
     if (dateTo) query = query.lte(col, cairoBound(dateTo, true));
   }
@@ -1541,7 +1541,7 @@ export const leadsService = {
     calledTo?: string;
     overdue?: boolean;
     priority?: string;
-    dateField?: '' | 'created' | 'assigned';
+    dateField?: '' | 'created' | 'assigned' | 'action';
     dateFrom?: string;
     dateTo?: string;
     noteSearch?: string;

@@ -395,6 +395,7 @@ export const dictionaries: Dict = {
   'leads.dateFilter': { en: 'Lead date', ar: 'تاريخ العميل' },
   'leads.dateCreated': { en: 'Created', ar: 'تاريخ الإضافة' },
   'leads.dateAssigned': { en: 'Assigned', ar: 'تاريخ التوزيع' },
+  'leads.dateAction': { en: 'Last action', ar: 'تاريخ الأكشن' },
   'leads.actionType': { en: 'Action type', ar: 'نوع الإجراء' },
   'leads.allActionTypes': { en: 'All action types', ar: 'كل أنواع الإجراءات' },
   'leads.colLead': { en: 'Lead', ar: 'العميل' },

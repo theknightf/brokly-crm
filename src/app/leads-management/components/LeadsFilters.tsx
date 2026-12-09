@@ -268,7 +268,7 @@ export default function LeadsFilters({ filters, onChange, options }: LeadsFilter
       <fieldset className="rounded-xl border border-border p-3">
         <legend className="px-1 text-xs font-medium text-muted-foreground">{t('leads.dateFilter')}</legend>
         <div className="mb-2 flex gap-1 rounded-lg bg-muted/60 p-1">
-          {(['created', 'assigned'] as const).map((f) => {
+          {(['created', 'assigned', 'action'] as const).map((f) => {
             const on = (filters.dateField || 'created') === f;
             return (
               <button
@@ -277,7 +277,7 @@ export default function LeadsFilters({ filters, onChange, options }: LeadsFilter
                 onClick={() => onChange({ ...filters, dateField: f })}
                 className={`min-h-[36px] flex-1 rounded-md px-2 text-xs font-semibold transition-colors ${on ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground'}`}
               >
-                {t(f === 'created' ? 'leads.dateCreated' : 'leads.dateAssigned')}
+                {t(f === 'created' ? 'leads.dateCreated' : f === 'assigned' ? 'leads.dateAssigned' : 'leads.dateAction')}
               </button>
             );
           })}

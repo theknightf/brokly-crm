@@ -76,7 +76,7 @@ export interface FilterState {
   overdue?: boolean;
   priority?: string;
   /** Date filter on the lead: 'created' (default) or 'assigned', inclusive Cairo-day range. */
-  dateField?: '' | 'created' | 'assigned';
+  dateField?: '' | 'created' | 'assigned' | 'action';
   dateFrom?: string;
   dateTo?: string;
   /** Text to find inside notes / note entries / comments. */
@@ -245,7 +245,7 @@ export default function LeadsManagementScreen({
         calledTo: p.get('calledTo') || '',
         overdue: p.get('overdue') === '1',
         priority: p.get('priority') || '',
-        dateField: p.get('dateField') === 'assigned' ? 'assigned' : p.get('dateFrom') || p.get('dateTo') ? 'created' : '',
+        dateField: p.get('dateField') === 'assigned' ? 'assigned' : p.get('dateField') === 'action' ? 'action' : p.get('dateFrom') || p.get('dateTo') ? 'created' : '',
         dateFrom: p.get('dateFrom') || '',
         dateTo: p.get('dateTo') || '',
         noteSearch: p.get('noteSearch') || '',
