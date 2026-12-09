@@ -1,5 +1,5 @@
 'use client';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ArrowDown, ArrowLeft, FileDown, ArrowUp, ArrowUpDown, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -71,7 +71,20 @@ export default function SalesPerformanceScreen() {
     const user = rows.find((r) => r.user_id === uid);
     return user && (NUMBER_KINDS as string[]).includes(kind) ? { user, kind: kind as Kind } : null;
   }, [url.d, rows]);
-  const setDrill = (d: Drill) => setUrl({ d: d ? `${d.user.user_id}~${d.kind}` : '' }, d ? { push: true } : undefined);
+  // Opening pushes a history entry (so Back closes it); closing a drill-down opened here steps back instead of piling up
+  // entries, so the Back button never walks past this page and out of Reports.
+  const pushedDrillRef = useRef(false);
+  const setDrill = (d: Drill) => {
+    if (d) {
+      pushedDrillRef.current = true;
+      setUrl({ d: `${d.user.user_id}~${d.kind}` }, { push: true });
+    } else if (pushedDrillRef.current) {
+      pushedDrillRef.current = false;
+      window.history.back();
+    } else {
+      setUrl({ d: '' });
+    }
+  };
 
   const load = useCallback(async (f: string, t: string) => {
     if (!f || !t || f > t) {

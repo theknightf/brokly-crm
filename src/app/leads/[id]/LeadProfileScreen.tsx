@@ -198,6 +198,14 @@ export default function LeadProfileScreen({ leadId }: { leadId: string }) {
     <div className="space-y-5">
       <a
         href="/leads-management"
+        onClick={(e) => {
+          // Came from another page (Sales Performance, Follow-ups, a report...): go back to it, with its filters,
+          // instead of always jumping to the Leads list. Opened directly in a new tab (no earlier page): the Leads list.
+          if (window.history.length > 1) {
+            e.preventDefault();
+            window.history.back();
+          }
+        }}
         className="hidden sm:inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <ArrowLeft size={14} className="rtl:rotate-180" aria-hidden /> Back to Leads
