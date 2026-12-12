@@ -803,7 +803,8 @@ export default function LeadsManagementScreen({
         setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
         return key;
       }
-      setSortDir('asc');
+      // Date columns start newest-first; text columns start A→Z.
+      setSortDir(key === 'lastActionAt' || key === 'createdAt' ? 'desc' : 'asc');
       return key;
     });
     setCurrentPage(1);
