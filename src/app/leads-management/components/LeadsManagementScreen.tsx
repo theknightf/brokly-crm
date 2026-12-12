@@ -798,15 +798,15 @@ export default function LeadsManagementScreen({
   const totalPages = Math.ceil(total / pageSize);
 
   const handleSort = useCallback((key: keyof Lead) => {
-    setSortKey((prevKey) => {
-      if (prevKey === key) {
-        setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-        return key;
-      }
+    // Read the current key/dir from refs: calling setSortDir inside a setSortKey updater is a side effect
+    // that React may run twice (StrictMode), which cancelled the direction toggle on a repeat click.
+    if (sortKeyRef.current === key) {
+      setSortDir(sortDirRef.current === 'asc' ? 'desc' : 'asc');
+    } else {
+      setSortKey(key);
       // Date columns start newest-first; text columns start A→Z.
       setSortDir(key === 'lastActionAt' || key === 'createdAt' ? 'desc' : 'asc');
-      return key;
-    });
+    }
     setCurrentPage(1);
   }, []);
 
