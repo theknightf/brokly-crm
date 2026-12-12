@@ -290,7 +290,7 @@ export default function LeadsManagementScreen({
   const [viewMode, setViewMode] = useState<'list' | 'board'>('list');
   // Filters drawer — collapsed by default so the table is visible above the fold.
   const [showFilters, setShowFilters] = useState(false);
-  const [sortKey, setSortKey] = useState<keyof Lead>('createdAt');
+  const [sortKey, setSortKey] = useState<keyof Lead>('lastActionAt');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [siteVisitProject, setSiteVisitProject] = useState<{
     id: string;

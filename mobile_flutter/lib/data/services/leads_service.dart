@@ -73,6 +73,7 @@ class LeadsService {
     final leads = <LeadModel>[];
     for (var from = 0; from < 50000; from += pageSize) {
       final page = await build()
+          .order('last_action_at', ascending: false, nullsFirst: false)
           .order('created_at', ascending: false)
           .order('id')
           .range(from, from + pageSize - 1);
