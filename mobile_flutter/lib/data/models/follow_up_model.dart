@@ -21,6 +21,10 @@ class FollowUpModel {
   final String? createdAt;
   final String? completedAt;
 
+  /// 'today' | 'late' | 'upcoming' from the shared database rule (v_open_follow_ups.bucket);
+  /// '' = not in the queue; null = unknown (falls back to the date).
+  final String? bucket;
+
   FollowUpModel({
     required this.id,
     this.title = '',
@@ -42,6 +46,7 @@ class FollowUpModel {
     this.createdBy,
     this.createdAt,
     this.completedAt,
+    this.bucket,
   });
 
   /// Status checks (case-insensitive)
@@ -74,8 +79,9 @@ class FollowUpModel {
     }
   }
 
-  /// Due date relative to today (local wall-clock date)
+  /// Today / Late / Upcoming: the database bucket when known (same rule as the website), else the date.
   bool get isDueToday {
+    if (bucket != null) return isActive && bucket == 'today';
     final d = dueDateTime;
     if (d == null) return false;
     final now = DateTime.now();
@@ -83,6 +89,7 @@ class FollowUpModel {
   }
 
   bool get isOverdue {
+    if (bucket != null) return isActive && bucket == 'late';
     final d = dueDateTime;
     if (d == null) return false;
     final now = DateTime.now();
@@ -91,6 +98,7 @@ class FollowUpModel {
   }
 
   bool get isUpcoming {
+    if (bucket != null) return isActive && bucket == 'upcoming';
     final d = dueDateTime;
     if (d == null) return false;
     final now = DateTime.now();
@@ -120,6 +128,7 @@ class FollowUpModel {
       createdBy: json['created_by']?.toString() ?? json['createdBy']?.toString(),
       createdAt: json['created_at']?.toString() ?? json['createdAt']?.toString(),
       completedAt: json['completed_at']?.toString() ?? json['completedAt']?.toString(),
+      bucket: json['bucket']?.toString(),
     );
   }
 
@@ -167,6 +176,7 @@ class FollowUpModel {
     String? createdBy,
     String? createdAt,
     String? completedAt,
+    String? bucket,
   }) {
     return FollowUpModel(
       id: id ?? this.id,
@@ -189,6 +199,7 @@ class FollowUpModel {
       createdBy: createdBy ?? this.createdBy,
       createdAt: createdAt ?? this.createdAt,
       completedAt: completedAt ?? this.completedAt,
+      bucket: bucket ?? this.bucket,
     );
   }
 }

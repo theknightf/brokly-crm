@@ -15,6 +15,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { followUpsService } from '@/lib/services/crmService';
+import { followUpBucket, cairoToday } from '@/lib/followUpBucket';
 import { useFollowUpSync } from '@/hooks/useFollowUpSync';
 import { QuickNoteSheet } from '@/components/mobile/QuickNoteSheet';
 import { useCallOutcome, CallChannel } from '@/components/mobile/CallOutcomeSheet';
@@ -74,9 +75,9 @@ function formatDisplayDate(dateStr: string, timeStr?: string) {
   return `${dayLabel}${formattedTime}`;
 }
 
-function dueStatus(due: string): { label: string; cls: string; isOverdue: boolean; isToday: boolean } {
-  const today = todayStr();
-  if (due < today) {
+function dueStatus(f: { dueDate: string; status?: string; bucket?: any; late?: boolean }): { label: string; cls: string; isOverdue: boolean; isToday: boolean } {
+  const b = followUpBucket(f, cairoToday());
+  if (b === 'late') {
     return {
       label: 'Overdue',
       cls: 'bg-red-100 dark:bg-red-950/40 text-red-600 dark:text-red-400 border-red-200 dark:border-red-900',
@@ -84,7 +85,7 @@ function dueStatus(due: string): { label: string; cls: string; isOverdue: boolea
       isToday: false,
     };
   }
-  if (due === today) {
+  if (b === 'today') {
     return {
       label: 'Due Today',
       cls: 'bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-900',
@@ -149,7 +150,7 @@ export default function SalesFollowUpsWidget({ variant = 'default' }: { variant?
   // Keep widget in real-time sync with follow-up changes, tab changes, and PWA focus
   useFollowUpSync(loadData);
 
-  const today = todayStr();
+  const today = cairoToday();
 
   // Active (non-completed/cancelled) follow-ups with case-insensitive status matching
   const activeItems = allFollowUps.filter((f) => {
@@ -157,9 +158,10 @@ export default function SalesFollowUpsWidget({ variant = 'default' }: { variant?
     return s !== 'completed' && s !== 'cancelled';
   });
 
-  const overdueList = activeItems.filter((f) => f.dueDate < today);
-  const todayList = activeItems.filter((f) => f.dueDate === today);
-  const upcomingList = activeItems.filter((f) => f.dueDate > today);
+  // One shared Today/Late rule (lib/followUpBucket ← database lead_queue_bucket).
+  const overdueList = activeItems.filter((f) => followUpBucket(f as any, today) === 'late');
+  const todayList = activeItems.filter((f) => followUpBucket(f as any, today) === 'today');
+  const upcomingList = activeItems.filter((f) => followUpBucket(f as any, today) === 'upcoming');
 
   const counts = {
     today: todayList.length,
@@ -373,7 +375,7 @@ export default function SalesFollowUpsWidget({ variant = 'default' }: { variant?
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {currentList.slice(0, 6).map((item) => {
-            const due = dueStatus(item.dueDate);
+            const due = dueStatus(item as any);
             const isCompleting = completingId === item.id;
             return (
               <div

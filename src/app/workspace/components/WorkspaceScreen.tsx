@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { CalendarClock, Check, Circle, Filter, Loader2, RefreshCw, X, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { followUpsService } from '@/lib/services/crmService';
+import { followUpBucket, cairoToday } from '@/lib/followUpBucket';
 import { createClient, RESUME_EVENT } from '@/lib/supabase/client';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useAuth } from '@/contexts/AuthContext';
@@ -61,13 +62,15 @@ const TABS: { key: string; labelKey: string; preset: Filters }[] = [
   },
 ];
 
-const todayStr = () => new Date().toISOString().split('T')[0];
+const todayStr = () => cairoToday();
 
-function dueMeta(due: string): { label: string; cls: string } {
+function dueMeta(f: { dueDate: string; status?: string; bucket?: any; late?: boolean; noAction?: boolean }): { label: string; cls: string } {
+  const due = f.dueDate;
   const today = todayStr();
-  const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0];
-  if (due < today) return { label: `Overdue · ${due}`, cls: 'bg-red-100 text-red-600' };
-  if (due === today) return { label: 'Due today', cls: 'bg-amber-100 text-amber-700' };
+  const tomorrow = new Date(Date.parse(`${today}T12:00:00Z`) + 86400000).toISOString().slice(0, 10);
+  const b = followUpBucket(f, today);
+  if (b === 'late') return { label: f.noAction ? 'No action since assigned' : `Overdue · ${due}`, cls: 'bg-red-100 text-red-600' };
+  if (b === 'today') return { label: 'Due today', cls: 'bg-amber-100 text-amber-700' };
   if (due === tomorrow) return { label: 'Due tomorrow', cls: 'bg-blue-100 text-blue-700' };
   return { label: due, cls: 'bg-muted text-muted-foreground' };
 }
@@ -105,8 +108,8 @@ export default function WorkspaceScreen() {
 
       if (f.agent) list = list.filter((x) => (x.agent || '') === f.agent);
 
-      if (f.date === 'late') list = list.filter((x) => x.dueDate < today);
-      else if (f.date === 'today') list = list.filter((x) => x.dueDate === today);
+      if (f.date === 'late') list = list.filter((x) => followUpBucket(x as any, today) === 'late');
+      else if (f.date === 'today') list = list.filter((x) => followUpBucket(x as any, today) === 'today');
       else if (f.date === 'tomorrow') list = list.filter((x) => x.dueDate === tomorrow);
       else if (f.date === 'custom') {
         if (f.from) list = list.filter((x) => x.dueDate >= f.from);
@@ -317,7 +320,7 @@ export default function WorkspaceScreen() {
             </thead>
             <tbody className="divide-y divide-border">
               {items.map((item) => {
-                const due = dueMeta(item.dueDate);
+                const due = dueMeta(item as any);
                 return (
                   <tr key={item.id} className="hover:bg-muted/30 transition-colors">
                     <td className="table-td" data-label={t('workspace.name')}>

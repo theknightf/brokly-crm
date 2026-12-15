@@ -20,6 +20,7 @@ import { toast } from 'sonner';
 import { sanitizeEgyptPhone } from '@/lib/whatsapp';
 import { addDays, addFollowUpNote, cairoToday, completeFollowUp, rescheduleFollowUp } from './followUpOps';
 import type { FollowUp } from './mockFollowUps';
+import { followUpBucket, daysLate } from '@/lib/followUpBucket';
 
 /* ──────────────────────────────────────────────────────────────────────────
    Follow-up cockpit.
@@ -64,8 +65,11 @@ interface Signal {
 function signalFor(fu: FollowUp, today: string): Signal {
   const due = (fu.dueDate || '').slice(0, 10);
   const diff = due ? dayDiff(today, due) : 0;
-  const daysOverdue = Math.max(0, diff);
-  const daysToDue = Math.max(0, -diff);
+  // Late / Today follow the shared rule (a lead nobody acted on since assignment is Late from the next day,
+  // whatever its follow-up date says).
+  const bucket = followUpBucket(fu, today);
+  const daysOverdue = bucket === 'late' ? daysLate(fu, today) : 0;
+  const daysToDue = bucket === 'upcoming' ? Math.max(1, -diff) : 0;
 
   const touchIso = [fu.lastCallAt, fu.lastActionAt].filter(Boolean).sort().pop() || null;
   const touchDays = touchIso ? Math.max(0, Math.floor((Date.now() - new Date(touchIso).getTime()) / 86400000)) : null;
@@ -528,7 +532,9 @@ function Card({
   const heat = HEAT_META[sig.heat];
   const stripe = late ? 'bg-red-500' : sig.heat === 'hot' ? 'bg-orange-500' : sig.daysToDue === 0 ? 'bg-amber-500' : 'bg-sky-500';
   const dueLabel = late
-    ? `Overdue ${sig.daysOverdue}d`
+    ? fu.noAction
+      ? `No action · ${sig.daysOverdue}d`
+      : `Overdue ${sig.daysOverdue}d`
     : sig.daysToDue === 0
       ? `Today ${formatTime12(fu.dueTime)}`.trim()
       : `In ${sig.daysToDue}d · ${formatTime12(fu.dueTime)}`.replace(/ · $/, '');

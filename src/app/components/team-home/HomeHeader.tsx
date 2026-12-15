@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { AlertTriangle, CalendarClock, Loader2, LogIn, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
+import { followUpBucket, cairoToday } from '@/lib/followUpBucket';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { getPositionWithFallback } from '@/lib/geolocation';
 import { Segmented, useFmt } from './ui';
@@ -98,9 +99,9 @@ export function AttentionBar({ followUps }: { followUps: FollowUp[] | null }) {
     }
   };
 
-  const today = localToday();
-  const overdue = (followUps || []).filter((f) => f.dueDate < today).length;
-  const dueToday = (followUps || []).filter((f) => f.dueDate === today).length;
+  const today = cairoToday();
+  const overdue = (followUps || []).filter((f) => followUpBucket(f, today) === 'late').length;
+  const dueToday = (followUps || []).filter((f) => followUpBucket(f, today) === 'today').length;
 
   if (checkedIn !== false && overdue === 0 && dueToday === 0) return null;
 

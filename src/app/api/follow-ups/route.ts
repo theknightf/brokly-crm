@@ -227,6 +227,9 @@ export async function POST(request: Request) {
             last_action_at: now,
             last_action_by: user.id,
             last_activity_at: now,
+            // Scheduling a follow-up is an action: the lead leaves Today/Late and follows this date.
+            // (This route writes with the service key, so the DB trigger cannot see the user.)
+            last_real_action_at: now,
           })
           .eq('id', leadId);
       } catch {}

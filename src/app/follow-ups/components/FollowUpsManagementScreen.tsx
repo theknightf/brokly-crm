@@ -29,6 +29,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { usePwaAgentRestriction } from '@/hooks/usePwaAgentRestriction';
 import { useFollowUpSync } from '@/hooks/useFollowUpSync';
 import { followUpsService } from '@/lib/services/crmService';
+import { followUpBucket, lateLabel } from '@/lib/followUpBucket';
 import PostCallOutcomeModal from '@/app/leads-management/components/PostCallOutcomeModal';
 import FollowUpForm from './FollowUpForm';
 import FollowUpCockpit from './FollowUpCockpit';
@@ -262,15 +263,14 @@ export default function FollowUpsManagementScreen() {
 
   const inTab = useCallback(
     (f: FollowUp, t: Tab) => {
-      const d = day(f.dueDate);
       if (t === 'done') return f.status === 'Completed';
       if (!isOpen(f)) return false;
-      // Late comes from the database (one definition for the list, badges and reports); the date check is only the
-      // fallback for rows created on this device before the next reload.
-      const late = typeof f.late === 'boolean' ? f.late : !!d && d < today;
-      if (t === 'overdue') return late;
-      if (t === 'today') return d === today && !late;
-      if (t === 'upcoming') return !!d && d > today && !late;
+      // Today / Late / Upcoming come from the database (one rule for the list, badges and reports — see
+      // lib/followUpBucket); the date check inside it is only the fallback for rows created on this device.
+      const b = followUpBucket(f, today);
+      if (t === 'overdue') return b === 'late';
+      if (t === 'today') return b === 'today';
+      if (t === 'upcoming') return b === 'upcoming';
       return true; // open
     },
     [today]
@@ -808,8 +808,8 @@ function Row({
 }) {
   const d = day(fu.dueDate);
   const open = isOpen(fu);
-  const late = open && !!d && d < today;
-  const lateDays = late ? Math.round((Date.parse(today) - Date.parse(d)) / 86400000) : 0;
+  const late = open && followUpBucket(fu, today) === 'late';
+  const lateText = late ? lateLabel(fu, today) : '';
   const phone = fu.leadPhone || fu.contactPhone || '';
   const iconBtn = 'flex h-8 w-8 items-center justify-center rounded-lg transition-colors disabled:opacity-40';
 
@@ -862,9 +862,9 @@ function Row({
       <div className={`col-start-2 text-xs lg:col-start-auto ${late ? 'font-semibold text-red-500' : 'text-foreground'}`}>
         <span className="inline-flex items-center gap-1">
           <Clock size={11} />
-          {fmtDate(d)} {fmtTime(fu.dueTime)}
+          {d ? `${fmtDate(d)} ${fmtTime(fu.dueTime)}` : fu.noAction ? 'Assigned, no action yet' : '—'}
         </span>
-        {late && <span className="ms-1 rounded bg-red-500/10 px-1 text-[10px]">{lateDays}d late</span>}
+        {late && <span className="ms-1 rounded bg-red-500/10 px-1 text-[10px]">{lateText}</span>}
         {fu.status === 'Completed' && <span className="ms-1 rounded bg-emerald-500/10 px-1 text-[10px] text-emerald-600">done</span>}
       </div>
 

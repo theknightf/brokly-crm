@@ -33,8 +33,16 @@ export interface FollowUp {
   lastActionAt?: string | null;
   lastCallAt?: string | null;
   lastCallOutcome?: string;
-  /** Late per the shared DB definition (follow_up_is_late): never-acted assigned lead, past due day, or due time passed. */
+  /** Late per the shared DB rule (lead_queue_bucket): no action since assignment before today, or follow-up date passed without an action. */
   late?: boolean;
+  /** today | late | upcoming from the shared DB rule (lead_queue_bucket); null for completed rows. */
+  bucket?: 'today' | 'late' | 'upcoming' | null;
+  /** A live lead in the queue that has no follow-up row yet (id is the lead id). */
+  virtual?: boolean;
+  /** When the lead was assigned to its current owner. */
+  assignedAt?: string | null;
+  /** Nobody has acted on the lead since it was assigned (it is in Today/Late because of the assignment). */
+  noAction?: boolean;
 }
 
 export interface CustomerProfile {

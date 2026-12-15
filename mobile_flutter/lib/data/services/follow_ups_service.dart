@@ -158,6 +158,32 @@ class FollowUpsService {
         }
       } catch (_) {}
 
+      // Today / Late / Upcoming from the shared database rule (v_open_follow_ups.bucket, the same view the website
+      // uses): a lead nobody acted on since assignment is Today on that day and Late after it, otherwise the
+      // follow-up date decides. Rows of leads that are not in the queue get '' (neither Today nor Late).
+      try {
+        final buckets = <String, String>{};
+        for (var from = 0; from < 50000; from += 1000) {
+          var q = _client.from('v_open_follow_ups').select('lead_id, bucket').not('lead_id', 'is', null);
+          if (authIds != null) {
+            q = authIds.length == 1 ? q.eq('agent_id', authIds.first) : q.inFilter('agent_id', authIds);
+          }
+          final page = await q.range(from, from + 999);
+          for (final r in page as List<dynamic>) {
+            final lid = r['lead_id']?.toString();
+            final b = r['bucket']?.toString();
+            if (lid != null && b != null) buckets[lid] = b;
+          }
+          if (page.length < 1000) break;
+        }
+        for (var i = 0; i < followUps.length; i++) {
+          final f = followUps[i];
+          final lid = f.leadId;
+          if (!f.isActive || lid == null) continue;
+          followUps[i] = f.copyWith(bucket: buckets[lid] ?? '');
+        }
+      } catch (_) {}
+
       // Sort by dueDate then dueTime
       followUps.sort((a, b) {
         final cmp = a.dueDate.compareTo(b.dueDate);

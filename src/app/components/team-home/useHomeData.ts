@@ -203,6 +203,11 @@ export interface FollowUp {
   notes?: string;
   propertyInterest?: string;
   leadId?: string;
+  /** today | late | upcoming from the shared DB rule. */
+  bucket?: 'today' | 'late' | 'upcoming' | null;
+  late?: boolean;
+  noAction?: boolean;
+  assignedAt?: string | null;
 }
 export function useFollowUps(token = 0) {
   const res = useAsync<FollowUp[]>(async () => {

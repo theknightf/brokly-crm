@@ -11,6 +11,7 @@ import { QuickNoteSheet } from '@/components/mobile/QuickNoteSheet';
 import { useCallOutcome, type CallChannel } from '@/components/mobile/CallOutcomeSheet';
 import { Card, EmptyState, ErrorState, Segmented, SectionHeader, SkeletonRows, useFmt } from './ui';
 import { localToday, type FollowUp } from './useHomeData';
+import { followUpBucket, cairoToday } from '@/lib/followUpBucket';
 
 type Tab = 'today' | 'overdue' | 'upcoming';
 const ROWS = 6;
@@ -65,13 +66,14 @@ export function FollowUpsPanel({
   const { arm, sheet } = useCallOutcome();
 
   const lists = useMemo(() => {
-    const today = localToday();
+    const today = cairoToday();
     const open = (items || []).filter((f) => !doneIds.has(f.id));
     const byDue = (a: FollowUp, b: FollowUp) => `${a.dueDate} ${a.dueTime || ''}`.localeCompare(`${b.dueDate} ${b.dueTime || ''}`);
+    const inB = (f: FollowUp, b: string) => followUpBucket(f, today) === b;
     return {
-      today: open.filter((f) => f.dueDate === today).sort(byDue),
-      overdue: open.filter((f) => f.dueDate < today).sort(byDue).reverse(), // most recently missed first
-      upcoming: open.filter((f) => f.dueDate > today).sort(byDue),
+      today: open.filter((f) => inB(f, 'today')).sort(byDue),
+      overdue: open.filter((f) => inB(f, 'late')).sort(byDue).reverse(), // most recently missed first
+      upcoming: open.filter((f) => inB(f, 'upcoming')).sort(byDue),
     };
   }, [items, doneIds]);
 

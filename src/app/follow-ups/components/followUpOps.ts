@@ -78,6 +78,12 @@ export async function saveFollowUp(fu: FollowUp, opts: { existingId?: string; us
 }
 
 export async function completeFollowUp(fu: FollowUp) {
+  if (fu.virtual && fu.leadId) {
+    // No follow-up row exists: record the action on the lead itself so it leaves Today/Late.
+    await addLeadNote(fu.leadId, 'Marked done from Follow-ups');
+    emitFollowUpsChanged();
+    return;
+  }
   await followUpsService.updateStatus(fu.id, 'Completed', new Date().toISOString());
   if (fu.leadId) await setLeadDue(fu.leadId, null);
   emitFollowUpsChanged();
@@ -136,6 +142,10 @@ export async function rescheduleFollowUp(fu: FollowUp, dueDate: string, dueTime:
 }
 
 export async function deleteFollowUp(fu: FollowUp) {
+  if (fu.virtual) {
+    // A lead in the queue without a follow-up row: there is nothing to delete.
+    throw new Error('This lead has no follow-up to delete — add a note, call, or schedule a date instead');
+  }
   await followUpsService.delete(fu.id);
   if (fu.leadId) await setLeadDue(fu.leadId, null);
   emitFollowUpsChanged();

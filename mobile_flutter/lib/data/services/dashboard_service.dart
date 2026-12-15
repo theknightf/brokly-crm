@@ -117,13 +117,10 @@ class DashboardService {
       }
     }
 
-    // Late / Today / Upcoming counts from the shared database definition (v_open_follow_ups.is_late), so the app
+    // Late / Today / Upcoming counts from the shared database rule (v_open_follow_ups.bucket), so the app
     // shows the same numbers as the website's Follow-ups tabs and reports. The local counts above stay as fallback.
     try {
-      // Exact counts (no row limit): the device date is the Cairo date for agents working in Egypt.
-      final n = DateTime.now();
-      final todayStr =
-          '${n.year.toString().padLeft(4, '0')}-${n.month.toString().padLeft(2, '0')}-${n.day.toString().padLeft(2, '0')}';
+      // Exact counts (no row limit) straight from the database view.
       PostgrestFilterBuilder<PostgrestList> scoped() {
         var q = _client.from('v_open_follow_ups').select('id');
         if (authIds != null) {
@@ -133,9 +130,9 @@ class DashboardService {
       }
 
       final res = await Future.wait([
-        scoped().eq('is_late', true).count(CountOption.exact),
-        scoped().eq('is_late', false).eq('due_date', todayStr).count(CountOption.exact),
-        scoped().eq('is_late', false).gt('due_date', todayStr).count(CountOption.exact),
+        scoped().eq('bucket', 'late').count(CountOption.exact),
+        scoped().eq('bucket', 'today').count(CountOption.exact),
+        scoped().eq('bucket', 'upcoming').count(CountOption.exact),
       ]);
       overdue = res[0].count;
       today = res[1].count;

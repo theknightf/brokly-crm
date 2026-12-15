@@ -1,6 +1,7 @@
 'use client';
 
 import { createClient } from '@/lib/supabase/client';
+import { followUpBucket, cairoToday } from '@/lib/followUpBucket';
 import { fetchAllRows } from '@/lib/supabase/fetchAllRows';
 import { summarizeLeads, type AssignmentBatchInput } from '@/lib/assignmentHistory';
 import { emitFollowUpsChanged } from '@/lib/followUpEvents';
@@ -2072,9 +2073,9 @@ export const followUpsService = {
   async getOverdue(limit = 8) {
     try {
       const all: any[] = await (followUpsService.getAll() as Promise<any[]>);
-      const today = getLocalTodayDateString();
+      const today = cairoToday();
       return (all || [])
-        .filter((f: any) => f.dueDate < today && isFollowUpActive(f.status))
+        .filter((f: any) => followUpBucket(f, today) === 'late')
         .sort((a: any, b: any) => {
           const dateCmp = (a.dueDate || '').localeCompare(b.dueDate || '');
           if (dateCmp !== 0) return dateCmp;
@@ -2090,9 +2091,9 @@ export const followUpsService = {
   async getToday(limit = 8) {
     try {
       const all: any[] = await (followUpsService.getAll() as Promise<any[]>);
-      const today = getLocalTodayDateString();
+      const today = cairoToday();
       return (all || [])
-        .filter((f: any) => f.dueDate === today && isFollowUpActive(f.status))
+        .filter((f: any) => followUpBucket(f, today) === 'today')
         .sort((a: any, b: any) => {
           const timeCmp = (a.dueTime || '').localeCompare(b.dueTime || '');
           if (timeCmp !== 0) return timeCmp;
@@ -2108,9 +2109,9 @@ export const followUpsService = {
   async getUpcoming(limit = 8) {
     try {
       const all: any[] = await (followUpsService.getAll() as Promise<any[]>);
-      const today = getLocalTodayDateString();
+      const today = cairoToday();
       return (all || [])
-        .filter((f: any) => f.dueDate > today && isFollowUpActive(f.status))
+        .filter((f: any) => followUpBucket(f, today) === 'upcoming')
         .sort((a: any, b: any) => {
           const dateCmp = (a.dueDate || '').localeCompare(b.dueDate || '');
           if (dateCmp !== 0) return dateCmp;
@@ -2126,9 +2127,9 @@ export const followUpsService = {
   async getTodayAndPending(limit = 8) {
     try {
       const all: any[] = await (followUpsService.getAll() as Promise<any[]>);
-      const today = getLocalTodayDateString();
+      const today = cairoToday();
       return (all || [])
-        .filter((f: any) => f.dueDate >= today && isFollowUpActive(f.status))
+        .filter((f: any) => { const b = followUpBucket(f, today); return b === 'today' || b === 'upcoming'; })
         .sort((a: any, b: any) => {
           const dateCmp = (a.dueDate || '').localeCompare(b.dueDate || '');
           if (dateCmp !== 0) return dateCmp;
@@ -2156,15 +2157,15 @@ export const followUpsService = {
     } catch {}
     try {
       const all: any[] = await (followUpsService.getAll() as Promise<any[]>);
-      const today = getLocalTodayDateString();
+      const today = cairoToday();
       let overdue = 0;
       let dueToday = 0;
       let upcoming = 0;
       for (const f of all || []) {
-        if (!isFollowUpActive(f.status)) continue;
-        if (f.dueDate < today) overdue++;
-        else if (f.dueDate === today) dueToday++;
-        else if (f.dueDate > today) upcoming++;
+        const b = followUpBucket(f, today);
+        if (b === 'late') overdue++;
+        else if (b === 'today') dueToday++;
+        else if (b === 'upcoming') upcoming++;
       }
       return { overdue, dueToday, upcoming };
     } catch {

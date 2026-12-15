@@ -1,5 +1,6 @@
 'use client';
 import React, { useCallback, useEffect, useState } from 'react';
+import { followUpBucket, cairoToday } from '@/lib/followUpBucket';
 import {
   AlertTriangle,
   CalendarClock,
@@ -28,10 +29,11 @@ const todayStr = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
-function dueLabel(due: string): { text: string; cls: string; overdue: boolean } {
-  const today = todayStr();
-  if (due < today) return { text: 'Overdue', cls: 'bg-red-100 text-red-600', overdue: true };
-  if (due === today)
+function dueLabel(f: { dueDate: string; status?: string; bucket?: any; late?: boolean; noAction?: boolean }): { text: string; cls: string; overdue: boolean } {
+  const due = f.dueDate;
+  const b = followUpBucket(f, cairoToday());
+  if (b === 'late') return { text: f.noAction ? 'No action' : 'Overdue', cls: 'bg-red-100 text-red-600', overdue: true };
+  if (b === 'today')
     return { text: 'Due today', cls: 'bg-amber-100 text-amber-700', overdue: false };
   return { text: due, cls: 'bg-muted text-muted-foreground', overdue: false };
 }
@@ -122,7 +124,7 @@ export default function MobileTodayFollowUps() {
       ) : (
         <div className="space-y-3">
           {items.map((item) => {
-            const d = dueLabel(item.dueDate);
+            const d = dueLabel(item as any);
             return (
               <div
                 key={item.id}

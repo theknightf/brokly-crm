@@ -1,5 +1,6 @@
 'use client';
 import React, { useEffect, useMemo, useState } from 'react';
+import { followUpBucket, cairoToday } from '@/lib/followUpBucket';
 import {
   ChevronLeft,
   ChevronRight,
@@ -279,7 +280,7 @@ export default function CalendarScreen() {
                       <CheckCircle2 size={12} /> Completed
                     </p>
                   )}
-                  {f.status !== 'Completed' && f.status !== 'Cancelled' && f.dueDate < selected && (
+                  {followUpBucket(f as any) === 'late' && (
                     <p className="flex items-center gap-1 text-[11px] text-red-500">
                       <AlertCircle size={12} /> Overdue
                     </p>
