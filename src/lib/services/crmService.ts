@@ -1611,8 +1611,11 @@ export const leadsService = {
       const from = Math.max(0, (page - 1) * pageSize);
       const to = from + pageSize - 1;
 
+      // Tie-breaker on id: many leads share the same timestamp (imports), and without a unique final sort key the
+      // database may return the same lead on two pages ("the same lead appears twice").
       const { data, error, count } = await query
         .order(column, { ascending: sortDir !== 'desc', ...(column === 'last_real_action_at' ? { nullsFirst: false } : {}) })
+        .order('id', { ascending: true })
         .range(from, to);
 
       if (error) {
@@ -1651,7 +1654,7 @@ export const leadsService = {
             } else if ((actionTaken === 'no-action' || contacted === 'not-today') && s.size) {
               retryQuery = retryQuery.not('id', 'in', `(${[...s].map((id) => `"${id}"`).join(',')})`);
             }
-            const r2: any = await retryQuery.order(column, { ascending: sortDir !== 'desc', ...(column === 'last_real_action_at' ? { nullsFirst: false } : {}) }).range(from, to);
+            const r2: any = await retryQuery.order(column, { ascending: sortDir !== 'desc', ...(column === 'last_real_action_at' ? { nullsFirst: false } : {}) }).order('id', { ascending: true }).range(from, to);
             if (r2.error) throw new Error(r2.error.message || 'Failed to load leads');
             return {
               data: (r2.data || []).map((row: any) => {

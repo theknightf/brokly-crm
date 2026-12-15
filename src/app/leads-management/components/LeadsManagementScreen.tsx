@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import Modal from '@/components/ui/Modal';
+import HidePreviousCommentsPrompt from '@/components/leads/HidePreviousCommentsPrompt';
 import { createClient, RESUME_EVENT } from '@/lib/supabase/client';
 import dynamic from 'next/dynamic';
 import { SiteVisitSheet } from '@/components/mobile/SiteVisitSheet';
@@ -41,6 +42,12 @@ import { isAdminRole, canDeleteLeads } from '@/lib/roles';
 import StatusNoteModal from './StatusNoteModal';
 import LeadProfileDrawer, { scheduleLeadFollowUp } from './LeadProfileDrawer';
 import PostCallOutcomeModal from './PostCallOutcomeModal';
+
+/** One row per lead id (first wins): a lead must never be listed twice. */
+function uniqueById<T extends { id: string }>(rows: T[]): T[] {
+  const seen = new Set<string>();
+  return rows.filter((r) => (seen.has(r.id) ? false : (seen.add(r.id), true)));
+}
 
 const ImportLeadsModal = dynamic(() => import('./ImportLeadsModal'), { ssr: false });
 const DealStatusModal = dynamic(() => import('./DealStatusModal'), { ssr: false });
@@ -253,6 +260,8 @@ export default function LeadsManagementScreen({
     }
   });
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  // Leads just REassigned (they had an owner before): ask whether to hide their previous comments from the new agent.
+  const [hideCommentsFor, setHideCommentsFor] = useState<string[] | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
 
   // Keyboard shortcut: press 'N' (when not in an input) to open Add Lead modal
@@ -606,7 +615,7 @@ export default function LeadsManagementScreen({
         const pageIds = rows.slice(start, start + pageSizeRef.current).map((r) => r.lead_id);
         const list = await leadsService.getByIds(pageIds);
         if (requestId !== fetchRef.current) return;
-        setLeads(list as Lead[]);
+        setLeads(uniqueById(list as Lead[]));
         setScopeHidden(pageIds.length - list.length);
         setTotal(rows.length);
         setLoadError(null);
@@ -658,7 +667,7 @@ export default function LeadsManagementScreen({
         recentlyCalledIds: Array.from(recentlyCalledRef.current),
       });
       if (requestId !== fetchRef.current) return;
-      setLeads((res.data || []) as Lead[]);
+      setLeads(uniqueById((res.data || []) as Lead[]));
       setTotal(res.total);
       setLoadError(null);
     } catch (err: any) {
@@ -1278,6 +1287,10 @@ export default function LeadsManagementScreen({
           createdByName: user?.name,
         });
         toast.success(`Assigned ${ids.length} leads to ${userNames.join(' & ')}${stage ? ` · stage: ${stage}` : ''}`);
+        {
+          const reassigned = batchLeads.filter((l) => l.assignedTo && !userIds.includes(l.assignedTo)).map((l) => l.id);
+          if (reassigned.length) setHideCommentsFor(reassigned);
+        }
         setSelectedIds(new Set());
         // Reload from the server: the patch above is only a preview; ownership, visibility
         // (leads you no longer own) and counts must come from the database.
@@ -1324,6 +1337,15 @@ export default function LeadsManagementScreen({
       toast.success(
         `Assigned ${ids.length} leads:${counts.map((c) => `${c.name} × ${c.count}`).join(', ')}${stage ? ` · stage: ${stage}` : ''}`
       );
+      {
+        const reassigned = batchLeads
+          .filter((l) => {
+            const to = done.find((x) => x.id === l.id)?.userId;
+            return !!l.assignedTo && !!to && to !== l.assignedTo;
+          })
+          .map((l) => l.id);
+        if (reassigned.length) setHideCommentsFor(reassigned);
+      }
       setSelectedIds(new Set());
       void fetchLeads();
     } catch (err: any) {
@@ -1431,7 +1453,8 @@ export default function LeadsManagementScreen({
       const createdLead = created as Lead;
       const matches = leadMatchesFilters(createdLead, filtersRef.current);
       if (matches) {
-        setLeads((prev) => [createdLead, ...prev]);
+        // Never show it twice if a refetch / realtime refresh already brought it in.
+        setLeads((prev) => [createdLead, ...prev.filter((l) => l.id !== createdLead.id)]);
         setTotal((t) => t + 1);
       }
       void loadStatusCounts();
@@ -1525,6 +1548,9 @@ export default function LeadsManagementScreen({
       setEditLead(null);
       void loadStatusCounts();
       toast.success(assignmentOnly ? 'Lead reassigned successfully' : `Lead "${updated.name}" updated`);
+      if (isAssigneesChanged && original?.assignedTo && savedLead.assignedTo && savedLead.assignedTo !== original.assignedTo) {
+        setHideCommentsFor([updated.id]);
+      }
     } catch (err: any) {
       toast.error(err?.message || 'Failed to update lead');
     }
@@ -1834,6 +1860,7 @@ export default function LeadsManagementScreen({
 
   return (
     <div className="page-aurora min-h-[calc(100dvh-8rem)] space-y-3 rounded-[2rem] p-3 sm:p-4 pb-24 sm:pb-4 flex flex-col">
+      <HidePreviousCommentsPrompt leadIds={hideCommentsFor} onDone={() => setHideCommentsFor(null)} />
       {/* Phone header (search, filters, stage chips). Desktop keeps the header, toolbar and strip below. */}
       <MobileLeadsHeader
         title={title || t('leads.title')}
