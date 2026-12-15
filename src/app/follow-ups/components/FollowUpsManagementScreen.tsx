@@ -265,9 +265,12 @@ export default function FollowUpsManagementScreen() {
       const d = day(f.dueDate);
       if (t === 'done') return f.status === 'Completed';
       if (!isOpen(f)) return false;
-      if (t === 'overdue') return !!d && d < today;
-      if (t === 'today') return d === today;
-      if (t === 'upcoming') return !!d && d > today;
+      // Late comes from the database (one definition for the list, badges and reports); the date check is only the
+      // fallback for rows created on this device before the next reload.
+      const late = typeof f.late === 'boolean' ? f.late : !!d && d < today;
+      if (t === 'overdue') return late;
+      if (t === 'today') return d === today && !late;
+      if (t === 'upcoming') return !!d && d > today && !late;
       return true; // open
     },
     [today]

@@ -33,6 +33,8 @@ export interface FollowUp {
   lastActionAt?: string | null;
   lastCallAt?: string | null;
   lastCallOutcome?: string;
+  /** Late per the shared DB definition (follow_up_is_late): never-acted assigned lead, past due day, or due time passed. */
+  late?: boolean;
 }
 
 export interface CustomerProfile {
