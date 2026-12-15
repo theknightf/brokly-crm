@@ -63,6 +63,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Invalid payload' }, { status: 400 });
   }
   const { userId, startDate, endDate, checkInTime, checkOutTime, reason } = body;
+  // Overnight shift: the check-out falls on the calendar day after each attendance day.
+  const checkOutNextDay = body.checkOutNextDay === true;
   const excludeWeekends = body.excludeWeekends !== false;
 
   if (typeof userId !== 'string' || !userId) {
@@ -79,6 +81,17 @@ export async function POST(request: Request) {
   }
   if (checkOutTime != null && checkOutTime !== '' && !isTime(checkOutTime)) {
     return NextResponse.json({ error: 'checkOutTime must be HH:MM' }, { status: 400 });
+  }
+  if (checkOutTime != null && String(checkOutTime).trim() !== '') {
+    const mins = (t: string) => { const [h, m] = t.trim().split(':').map(Number); return h * 60 + m; };
+    const inM = mins(String(checkInTime));
+    const outM = mins(String(checkOutTime));
+    if (checkOutNextDay ? outM >= inM : outM <= inM) {
+      return NextResponse.json(
+        { error: checkOutNextDay ? 'A next-day check-out must be earlier than the check-in time' : 'Check-out must be after check-in' },
+        { status: 400 }
+      );
+    }
   }
 
   // Cap the range (abuse guard + keeps the insert loop bounded).
@@ -145,7 +158,7 @@ export async function POST(request: Request) {
     if (!inISO) continue;
     const outISO =
       checkOutTime && String(checkOutTime).trim()
-        ? cairoISOFromWall(d, String(checkOutTime).trim())
+        ? cairoISOFromWall(checkOutNextDay ? addDays(d, 1) : d, String(checkOutTime).trim())
         : null;
     const { error } = await supabase.from('attendance').upsert(
       {

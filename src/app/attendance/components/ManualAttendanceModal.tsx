@@ -4,6 +4,8 @@ import { X, Loader2, Save, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import { companySettingsService, DEFAULT_WORKING_HOURS } from '@/lib/services/peopleOpsService';
 import { buildOfficeHours, type OfficeHoursConfig } from '@/lib/officeHours';
+import { validateCheckTimes, isNextDayCheckout, to12h, addDaysStr } from '@/lib/attendanceTimes';
+import { CheckOutAssist, Time12h } from '@/components/attendance/CheckTimeAssist';
 
 interface AttendanceUser {
   id: string;
@@ -26,22 +28,6 @@ function todayLocal(): string {
   return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
 }
 
-/**
- * Build an ISO timestamp from a local date + "HH:MM" pair.
- * The selected local wall-clock time is the single source of truth — the server
- * stores exactly this instant (converted to UTC internally). We never fall back
- * to "now" for an explicit selection; invalid input returns null so the UI can
- * block the save instead of silently stamping the current time.
- */
-function buildISO(date: string, time: string): string | null {
-  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-  const t = /^\d{2}:\d{2}$/.test(time) ? time : '';
-  if (!t) return null;
-  const d = new Date(`${date}T${t}:00`);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toISOString();
-}
-
 export default function ManualAttendanceModal({
   users,
   defaultDate,
@@ -53,6 +39,8 @@ export default function ManualAttendanceModal({
   const [date, setDate] = useState(defaultDate || todayLocal());
   const [checkIn, setCheckIn] = useState('');
   const [checkOut, setCheckOut] = useState('');
+  // "Shift ends next day": the check-out is stored on the next calendar day (overnight shift).
+  const [nextDay, setNextDay] = useState(false);
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [officeCfg, setOfficeCfg] = useState<OfficeHoursConfig>(() =>
@@ -80,6 +68,7 @@ export default function ManualAttendanceModal({
       // Switching to another day must not keep the previous day's times.
       setCheckIn(officeCfg.start);
       setCheckOut('');
+      setNextDay(false);
       if (rec) {
         if (rec.check_in_time) {
           const d = new Date(rec.check_in_time);
@@ -88,6 +77,7 @@ export default function ManualAttendanceModal({
         if (rec.check_out_time) {
           const d = new Date(rec.check_out_time);
           setCheckOut(`${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`);
+          setNextDay(isNextDayCheckout(date, rec.check_out_time));
         }
       }
     })();
@@ -99,6 +89,9 @@ export default function ManualAttendanceModal({
       .then((w) => setOfficeCfg(buildOfficeHours(w)))
       .catch(() => {});
   }, []);
+
+  // One shared rule for check-in / check-out (inline errors, PM suggestion, overnight shifts).
+  const times = useMemo(() => validateCheckTimes({ date, checkIn, checkOut, nextDay }), [date, checkIn, checkOut, nextDay]);
 
   const submit = async () => {
     if (!userId) {
@@ -113,20 +106,9 @@ export default function ManualAttendanceModal({
       toast.error('Attendance cannot be added for a future date');
       return;
     }
-    const checkInISO = buildISO(date, checkIn);
-    if (!checkInISO) {
-      toast.error('Enter a valid check-in time');
-      return;
-    }
-    const checkOutISO = checkOut ? buildISO(date, checkOut) : null;
-    if (checkOut && !checkOutISO) {
-      toast.error('Enter a valid check-out time');
-      return;
-    }
-    if (checkOutISO && new Date(checkOutISO).getTime() < new Date(checkInISO).getTime()) {
-      toast.error('Check-out cannot be before check-in');
-      return;
-    }
+    // Time problems are shown inline under the fields; nothing is saved until they are fixed or confirmed.
+    if (!times.ok) return;
+    const { checkInISO, checkOutISO } = times;
 
     setSaving(true);
     try {
@@ -210,15 +192,35 @@ export default function ManualAttendanceModal({
                 onChange={(e) => setCheckIn(e.target.value)}
                 className={darkInput}
               />
+              <Time12h value={checkIn} className="mt-1 block !text-zinc-400" />
+              {!times.ok && times.field === 'in' && (
+                <p role="alert" className="mt-1 text-[11px] font-semibold text-red-400">{times.error}</p>
+              )}
             </div>
             <div>
               <label className="block text-xs font-bold text-zinc-200 mb-1.5">Check-out time</label>
               <input
                 type="time"
                 value={checkOut}
-                onChange={(e) => setCheckOut(e.target.value)}
+                onChange={(e) => {
+                  setCheckOut(e.target.value);
+                  if (!e.target.value) setNextDay(false);
+                }}
                 className={darkInput}
               />
+              <Time12h value={checkOut} className="mt-1 block !text-zinc-400" />
+              <div className="dark">
+                <CheckOutAssist
+                  result={times}
+                  checkOut={checkOut}
+                  nextDay={nextDay}
+                  onNextDay={setNextDay}
+                  onFixPm={(v) => {
+                    setCheckOut(v);
+                    setNextDay(false);
+                  }}
+                />
+              </div>
             </div>
           </div>
 
@@ -239,12 +241,12 @@ export default function ManualAttendanceModal({
             <div className="bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-xs text-zinc-400" dir="ltr">
               Will be saved as:{' '}
               <span className="font-bold text-zinc-100">
-                {date} · {checkIn || '—'}
+                {date} · {to12h(checkIn) || '—'}
               </span>
               {checkOut ? (
                 <>
                   {' '}
-                  → <span className="font-bold text-zinc-100">{checkOut}</span>
+                  → <span className="font-bold text-zinc-100">{nextDay ? `${addDaysStr(date, 1)} · ` : ''}{to12h(checkOut)}</span>
                 </>
               ) : null}
               <span className="ml-1">(local time)</span>
@@ -257,7 +259,7 @@ export default function ManualAttendanceModal({
             </button>
             <button
               onClick={submit}
-              disabled={saving || !userId}
+              disabled={saving || !userId || !times.ok}
               className="h-11 flex-1 rounded-xl bg-lime-500 hover:bg-lime-400 text-zinc-950 text-sm font-black flex items-center justify-center gap-2 disabled:opacity-50 shadow-[0_10px_28px_-10px_rgba(132,204,22,0.6)] transition-colors"
             >
               {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}

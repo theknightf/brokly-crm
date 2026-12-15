@@ -9,6 +9,8 @@ import { toast } from 'sonner';
 import { teamsService } from '@/lib/services/crmService';
 import { companySettingsService } from '@/lib/services/peopleOpsService';
 import { cairoMinutesOfISO, isFridayHoliday } from '@/lib/attendanceLogic';
+import { validateCheckTimes, isNextDayCheckout } from '@/lib/attendanceTimes';
+import { CheckOutAssist, Time12h } from '@/components/attendance/CheckTimeAssist';
 
 interface RosterUser {
   id: string;
@@ -130,6 +132,7 @@ export default function AdminQuickAttendance() {
   const [qOpen, setQOpen] = useState(false);
   const [qIn, setQIn] = useState(nowHHMM());
   const [qOut, setQOut] = useState('');
+  const [qNextDay, setQNextDay] = useState(false);
   const [qBusy, setQBusy] = useState(false);
 
   // ── Batch logger ──
@@ -139,6 +142,7 @@ export default function AdminQuickAttendance() {
   const [bEnd, setBEnd] = useState(todayLocal());
   const [bIn, setBIn] = useState('10:00');
   const [bOut, setBOut] = useState('18:00');
+  const [bNextDay, setBNextDay] = useState(false);
   const [bExclude, setBExclude] = useState(true);
   const [bBusy, setBBusy] = useState(false);
   const [bResult, setBResult] = useState('');
@@ -148,7 +152,7 @@ export default function AdminQuickAttendance() {
   const [statusFilter, setStatusFilter] = useState<'all' | 'in' | 'late' | 'absent' | 'leave'>('all');
   const [toolsOpen, setToolsOpen] = useState(false);
   const [rowIn, setRowIn] = useState<Record<string, string>>({});
-  const [editTarget, setEditTarget] = useState<{ id: string; name: string; in: string; out: string } | null>(null);
+  const [editTarget, setEditTarget] = useState<{ id: string; name: string; in: string; out: string; nextDay?: boolean } | null>(null);
   const [editBusy, setEditBusy] = useState(false);
 
   // ── Profile drawer ──
@@ -299,26 +303,23 @@ export default function AdminQuickAttendance() {
     }
   };
 
+  // One shared rule for every check-in / check-out entry (inline errors, PM suggestion, overnight shifts).
+  const qTimes = validateCheckTimes({ date, checkIn: qIn, checkOut: qOut, nextDay: qNextDay });
+  const bTimes = validateCheckTimes({ date: bStart, checkIn: bIn, checkOut: bOut, nextDay: bNextDay });
+  const editTimes = editTarget
+    ? validateCheckTimes({ date, checkIn: editTarget.in, checkOut: editTarget.out, nextDay: !!editTarget.nextDay })
+    : null;
+
   // ── Quick entry bar submit ──
   const submitQuick = async () => {
     if (!qEmpId) {
       toast.error('Select an employee first');
       return;
     }
-    const inISO = buildISO(date, qIn);
-    if (!inISO) {
-      toast.error('Invalid check-in time');
-      return;
-    }
-    const outISO = qOut ? buildISO(date, qOut) : null;
-    if (qOut && !outISO) {
-      toast.error('Invalid check-out time');
-      return;
-    }
-    if (outISO && new Date(outISO).getTime() < new Date(inISO).getTime()) {
-      toast.error('Check-out cannot be before check-in');
-      return;
-    }
+    // Time problems are shown inline under the fields; nothing is saved until they are fixed or confirmed.
+    if (!qTimes.ok) return;
+    const inISO = qTimes.checkInISO;
+    const outISO = qTimes.checkOutISO;
     setQBusy(true);
     try {
       await postEdit(qEmpId, date, inISO, outISO, { reason: 'Quick log by admin' });
@@ -342,10 +343,7 @@ export default function AdminQuickAttendance() {
       toast.error('Check the date range');
       return;
     }
-    if (!/^\d{1,2}:\d{2}$/.test(bIn)) {
-      toast.error('Invalid check-in time');
-      return;
-    }
+    if (!bTimes.ok) return; // shown inline under the time fields
     setBBusy(true);
     setBResult('');
     try {
@@ -358,6 +356,7 @@ export default function AdminQuickAttendance() {
           endDate: bEnd,
           checkInTime: bIn,
           checkOutTime: bOut || null,
+          checkOutNextDay: !!bOut && bNextDay,
           excludeWeekends: bExclude,
           reason: 'Batch approved by admin',
         }),
@@ -380,16 +379,9 @@ export default function AdminQuickAttendance() {
   // ── Edit popover submit ──
   const submitEdit = async () => {
     if (!editTarget) return;
-    const inISO = buildISO(date, editTarget.in);
-    if (!inISO) {
-      toast.error('Invalid check-in time');
-      return;
-    }
-    const outISO = editTarget.out ? buildISO(date, editTarget.out) : null;
-    if (editTarget.out && !outISO) {
-      toast.error('Invalid check-out time');
-      return;
-    }
+    if (!editTimes || !editTimes.ok) return; // shown inline under the fields
+    const inISO = editTimes.checkInISO;
+    const outISO = editTimes.checkOutISO;
     setEditBusy(true);
     try {
       await postEdit(editTarget.id, date, inISO, outISO, { reason: 'Time corrected by admin' });
@@ -521,7 +513,7 @@ export default function AdminQuickAttendance() {
                       busy={rowBusy}
                       onCheckIn={() => rowCheckIn(u)}
                       onCheckOut={() => rowCheckOut(u, rec)}
-                      onEdit={() => setEditTarget({ id: u.id, name: u.full_name || u.email, in: isoToHHMM(rec?.check_in_time), out: isoToHHMM(rec?.check_out_time) })}
+                      onEdit={() => setEditTarget({ id: u.id, name: u.full_name || u.email, in: isoToHHMM(rec?.check_in_time), out: isoToHHMM(rec?.check_out_time), nextDay: isNextDayCheckout(date, rec?.check_out_time) })}
                       onProfile={() => setDrawerUser(u)}
                     />
                   ))}
@@ -542,7 +534,7 @@ export default function AdminQuickAttendance() {
                   busy={rowBusy}
                   onCheckIn={() => rowCheckIn(u)}
                   onCheckOut={() => rowCheckOut(u, rec)}
-                  onEdit={() => setEditTarget({ id: u.id, name: u.full_name || u.email, in: isoToHHMM(rec?.check_in_time), out: isoToHHMM(rec?.check_out_time) })}
+                  onEdit={() => setEditTarget({ id: u.id, name: u.full_name || u.email, in: isoToHHMM(rec?.check_in_time), out: isoToHHMM(rec?.check_out_time), nextDay: isNextDayCheckout(date, rec?.check_out_time) })}
                   onProfile={() => setDrawerUser(u)}
                 />
               ))}
@@ -647,7 +639,9 @@ export default function AdminQuickAttendance() {
                 onChange={(e) => setQIn(e.target.value)}
                 className="bg-transparent text-sm text-gray-900 dark:text-gray-100 outline-none w-full"
               />
+              <Time12h value={qIn} />
             </span>
+            {!qTimes.ok && qTimes.field === 'in' && <p role="alert" className="mt-1 text-[11px] font-semibold text-red-600 dark:text-red-400">{qTimes.error}</p>}
           </div>
           <div>
             <label className="block text-xs font-bold text-gray-700 dark:text-zinc-200 mb-1.5">
@@ -658,19 +652,30 @@ export default function AdminQuickAttendance() {
               <input
                 type="time"
                 value={qOut}
-                onChange={(e) => setQOut(e.target.value)}
+                onChange={(e) => {
+                  setQOut(e.target.value);
+                  if (!e.target.value) setQNextDay(false);
+                }}
                 className="bg-transparent text-sm text-gray-900 dark:text-gray-100 outline-none w-full"
               />
+              <Time12h value={qOut} />
               {qOut && (
-                <button onClick={() => setQOut('')} className="text-gray-400 hover:text-gray-700 dark:hover:text-zinc-200" aria-label="Clear check-out">
+                <button onClick={() => { setQOut(''); setQNextDay(false); }} className="text-gray-400 hover:text-gray-700 dark:hover:text-zinc-200" aria-label="Clear check-out">
                   <X size={13} />
                 </button>
               )}
             </span>
+            <CheckOutAssist
+              result={qTimes}
+              checkOut={qOut}
+              nextDay={qNextDay}
+              onNextDay={setQNextDay}
+              onFixPm={(v) => { setQOut(v); setQNextDay(false); }}
+            />
           </div>
           <button
             onClick={submitQuick}
-            disabled={qBusy || !qEmpId}
+            disabled={qBusy || !qEmpId || !qTimes.ok}
             className={`min-h-[56px] px-6 rounded-2xl text-[15px] flex items-center justify-center gap-2 ${PRIMARY}`}
           >
             {qBusy ? <Loader2 size={18} className="animate-spin" /> : <Zap size={18} />}
@@ -722,10 +727,20 @@ export default function AdminQuickAttendance() {
               <div>
                 <label className="block text-xs font-bold text-gray-700 dark:text-zinc-200 mb-1.5">Default check-in *</label>
                 <input type="time" value={bIn} onChange={(e) => setBIn(e.target.value)} className={INPUT} />
+                <Time12h value={bIn} className="mt-1 block" />
+                {!bTimes.ok && bTimes.field === 'in' && <p role="alert" className="mt-1 text-[11px] font-semibold text-red-600 dark:text-red-400">{bTimes.error}</p>}
               </div>
               <div>
                 <label className="block text-xs font-bold text-gray-700 dark:text-zinc-200 mb-1.5">Default check-out</label>
-                <input type="time" value={bOut} onChange={(e) => setBOut(e.target.value)} className={INPUT} />
+                <input type="time" value={bOut} onChange={(e) => { setBOut(e.target.value); if (!e.target.value) setBNextDay(false); }} className={INPUT} />
+                <Time12h value={bOut} className="mt-1 block" />
+                <CheckOutAssist
+                  result={bTimes}
+                  checkOut={bOut}
+                  nextDay={bNextDay}
+                  onNextDay={setBNextDay}
+                  onFixPm={(v) => { setBOut(v); setBNextDay(false); }}
+                />
               </div>
               <div className="flex items-end">
                 <button
@@ -744,7 +759,7 @@ export default function AdminQuickAttendance() {
             </div>
             <button
               onClick={submitBatch}
-              disabled={bBusy || !bEmpId}
+              disabled={bBusy || !bEmpId || !bTimes.ok}
               className={`mt-3 w-full min-h-[52px] rounded-2xl text-[15px] flex items-center justify-center gap-2 ${PRIMARY}`}
             >
               {bBusy ? <Loader2 size={18} className="animate-spin" /> : <CheckCircle2 size={18} />}
@@ -778,15 +793,29 @@ export default function AdminQuickAttendance() {
                   onChange={(e) => setEditTarget((t) => (t ? { ...t, in: e.target.value } : t))}
                   className={INPUT}
                 />
+                <Time12h value={editTarget.in} className="mt-1 block" />
+                {editTimes && !editTimes.ok && editTimes.field === 'in' && <p role="alert" className="mt-1 text-[11px] font-semibold text-red-600 dark:text-red-400">{editTimes.error}</p>}
               </div>
               <div>
                 <label className="block text-xs font-bold text-gray-700 dark:text-zinc-200 mb-1.5">Check-out</label>
                 <input
                   type="time"
                   value={editTarget.out}
-                  onChange={(e) => setEditTarget((t) => (t ? { ...t, out: e.target.value } : t))}
+                  onChange={(e) => setEditTarget((t) => (t ? { ...t, out: e.target.value, nextDay: e.target.value ? t.nextDay : false } : t))}
                   className={INPUT}
                 />
+                <Time12h value={editTarget.out} className="mt-1 block" />
+              </div>
+              <div className="col-span-2 -mt-1">
+                {editTimes && (
+                  <CheckOutAssist
+                    result={editTimes}
+                    checkOut={editTarget.out}
+                    nextDay={!!editTarget.nextDay}
+                    onNextDay={(v) => setEditTarget((t) => (t ? { ...t, nextDay: v } : t))}
+                    onFixPm={(v) => setEditTarget((t) => (t ? { ...t, out: v, nextDay: false } : t))}
+                  />
+                )}
               </div>
             </div>
             <div className="flex items-center gap-2 mt-4 pb-[env(safe-area-inset-bottom)]">
@@ -799,7 +828,7 @@ export default function AdminQuickAttendance() {
               </button>
               <button
                 onClick={submitEdit}
-                disabled={editBusy}
+                disabled={editBusy || !editTimes?.ok}
                 className={`flex-1 h-11 rounded-xl text-sm flex items-center justify-center gap-2 ${PRIMARY} disabled:opacity-50`}
               >
                 {editBusy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
@@ -1033,6 +1062,8 @@ function EmployeeDrawer({
   const [ovStatus, setOvStatus] = useState<OverrideStatus>('present');
   const [ovIn, setOvIn] = useState('10:00');
   const [ovOut, setOvOut] = useState('18:00');
+  const [ovNextDay, setOvNextDay] = useState(false);
+  const ovTimes = validateCheckTimes({ date: ovDate, checkIn: ovIn, checkOut: ovOut, nextDay: ovNextDay });
   const [ovReason, setOvReason] = useState('');
   const [ovBusy, setOvBusy] = useState(false);
   const [feed, setFeed] = useState<AttRow[]>([]);
@@ -1174,20 +1205,9 @@ function EmployeeDrawer({
       return;
     }
     // present / late / remote → timed record (delay auto-computed)
-    if (!/^\d{1,2}:\d{2}$/.test(ovIn)) {
-      toast.error('Enter a valid check-in time');
-      return;
-    }
-    const inISO = buildISO(ovDate, ovIn);
-    if (!inISO) {
-      toast.error('Invalid check-in time');
-      return;
-    }
-    const outISO = ovOut ? buildISO(ovDate, ovOut) : null;
-    if (ovOut && !outISO) {
-      toast.error('Invalid check-out time');
-      return;
-    }
+    if (!ovTimes.ok) return; // shown inline under the time fields
+    const inISO = ovTimes.checkInISO;
+    const outISO = ovTimes.checkOutISO;
     setOvBusy(true);
     try {
       const res = await fetch('/api/attendance', {
@@ -1269,10 +1289,22 @@ function EmployeeDrawer({
                   <div>
                     <label className="block text-xs font-bold text-gray-700 dark:text-zinc-200 mb-1.5">Check-in *</label>
                     <input type="time" value={ovIn} onChange={(e) => setOvIn(e.target.value)} className={INPUT} />
+                    <Time12h value={ovIn} className="mt-1 block" />
+                    {!ovTimes.ok && ovTimes.field === 'in' && <p role="alert" className="mt-1 text-[11px] font-semibold text-red-600 dark:text-red-400">{ovTimes.error}</p>}
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-gray-700 dark:text-zinc-200 mb-1.5">Check-out</label>
-                    <input type="time" value={ovOut} onChange={(e) => setOvOut(e.target.value)} className={INPUT} />
+                    <input type="time" value={ovOut} onChange={(e) => { setOvOut(e.target.value); if (!e.target.value) setOvNextDay(false); }} className={INPUT} />
+                    <Time12h value={ovOut} className="mt-1 block" />
+                  </div>
+                  <div className="col-span-2 -mt-1">
+                    <CheckOutAssist
+                      result={ovTimes}
+                      checkOut={ovOut}
+                      nextDay={ovNextDay}
+                      onNextDay={setOvNextDay}
+                      onFixPm={(v) => { setOvOut(v); setOvNextDay(false); }}
+                    />
                   </div>
                 </div>
               )}

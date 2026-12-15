@@ -159,9 +159,9 @@ export async function POST(request: Request) {
   if (
     checkInTime &&
     checkOutTime &&
-    new Date(checkOutTime).getTime() < new Date(checkInTime).getTime()
+    new Date(checkOutTime).getTime() <= new Date(checkInTime).getTime()
   ) {
-    return NextResponse.json({ error: 'Check-out cannot be before check-in' }, { status: 400 });
+    return NextResponse.json({ error: 'Check-out must be after check-in' }, { status: 400 });
   }
 
   const now = new Date().toISOString();
