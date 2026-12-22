@@ -23,6 +23,7 @@ import { useTheme } from '@/contexts/ThemeContext';
 import { createClient } from '@/lib/supabase/client';
 import { toast } from 'sonner';
 import { isAdminRole } from '@/lib/roles';
+import { AppVersionCard } from '@/components/pwa/AppVersionCard';
 import ConnectedPagesPanel from '@/components/integrations/ConnectedPagesPanel';
 
 type SettingsTab = 'profile' | 'notifications' | 'appearance' | 'security' | 'brokerage' | 'integrations';
@@ -679,6 +680,7 @@ export default function SettingsScreen() {
           {activeTab === 'appearance' && <AppearanceTab />}
           {activeTab === 'security' && <SecurityTab user={user} />}
           {activeTab === 'integrations' && <ConnectedPagesPanel mode="agent" />}
+          <AppVersionCard />
         </div>
       </div>
     </div>

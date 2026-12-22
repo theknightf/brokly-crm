@@ -1,110 +1,39 @@
 'use client';
 import React, { useEffect, useState } from 'react';
 import { Download, X } from 'lucide-react';
-import { toast } from 'sonner';
+import { useRouter } from 'next/navigation';
+import { brokly } from '@/lib/pwa/broklyRuntime';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
+/** Install banner, plus the hand-over to the inline recovery script (bootScript.ts), which owns the service worker. */
 export function PWAProvider() {
+  const router = useRouter();
   const [standalone, setStandalone] = useState(false);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [showBanner, setShowBanner] = useState(false);
   const [iosInstall, setIosInstall] = useState(false);
+
+  // Rendered outside AuthProvider, so this runs as soon as React works, whatever the state of the session.
+  useEffect(() => {
+    const b = brokly();
+    if (!b) return;
+    b.navigate = (path) => router.push(path);
+    b.markHydrated();
+    void b.checkVersion();
+    return () => {
+      b.navigate = null;
+    };
+  }, [router]);
 
   useEffect(() => {
     const isStandalone =
       window.matchMedia('(display-mode: standalone)').matches ||
       (navigator as { standalone?: boolean }).standalone === true;
     setStandalone(isStandalone);
-
-    // Register service worker & force immediate update check so mobile PWAs never run stale bundles
-    if ('serviceWorker' in navigator && process.env.NODE_ENV === 'production') {
-      // A new version took over. Never reload the page by itself (it threw people out of whatever they were
-      // doing, on every deploy): offer a one-tap refresh instead and keep working until they choose.
-      let notified = false;
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (notified) return;
-        notified = true;
-        toast('A new version is ready', {
-          description: 'Refresh when you reach a good stopping point.',
-          duration: Infinity,
-          action: { label: 'Refresh', onClick: () => window.location.reload() },
-        });
-      });
-      navigator.serviceWorker
-        .register(`/sw.js?v=${process.env.NEXT_PUBLIC_BUILD_ID || 'dev'}`, { updateViaCache: 'none' })
-        .then((reg) => {
-          reg.update().catch(() => {});
-          if (reg.waiting) {
-            reg.waiting.postMessage('SKIP_WAITING');
-          }
-          reg.addEventListener('updatefound', () => {
-            const nw = reg.installing;
-            if (!nw) return;
-            nw.addEventListener('statechange', () => {
-              if (nw.state === 'installed' && navigator.serviceWorker.controller) {
-                nw.postMessage('SKIP_WAITING');
-              }
-            });
-          });
-        })
-        .catch(() => {});
-    }
-
-    // An installed app can stay open for days on a phone and keep running an OLD version: the service worker updates in the
-    // background, but the page already on screen never reloads. So: whenever the app comes back to the foreground (and every
-    // 10 minutes while it is open) ask the server which build is live. If it is newer, reload ONCE, but only when that cannot
-    // lose work (nothing is being typed and no popup / dialog is open, e.g. the post-call popup). Otherwise offer a Refresh.
-    const mine = process.env.NEXT_PUBLIC_BUILD_ID || 'dev';
-    let buildTimer: ReturnType<typeof setInterval> | undefined;
-    let buildToast = false;
-    const busy = () => {
-      const a = document.activeElement as HTMLElement | null;
-      const typing = !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || a.isContentEditable);
-      return typing || document.body.classList.contains('modal-open') || !!document.querySelector('[role="dialog"]');
-    };
-    const checkBuild = async (reloadIfSafe: boolean) => {
-      if (mine === 'dev' || process.env.NODE_ENV !== 'production') return;
-      try {
-        const res = await fetch('/api/app-version', { cache: 'no-store' });
-        if (!res.ok) return;
-        const live = String((await res.json())?.build || '');
-        if (!live || live === 'dev' || live === mine) return;
-        const key = `brokly:reloaded:${live}`;
-        let already = false;
-        try {
-          already = sessionStorage.getItem(key) === '1';
-        } catch {}
-        if (reloadIfSafe && !already && !busy()) {
-          try {
-            sessionStorage.setItem(key, '1');
-          } catch {}
-          window.location.reload();
-          return;
-        }
-        if (!buildToast) {
-          buildToast = true;
-          toast('A new version is ready', {
-            description: 'Tap Refresh to update the app.',
-            duration: Infinity,
-            action: { label: 'Refresh', onClick: () => window.location.reload() },
-          });
-        }
-      } catch {
-        /* offline: try again later */
-      }
-    };
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') void checkBuild(true);
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    void checkBuild(true);
-    buildTimer = setInterval(() => {
-      if (document.visibilityState === 'visible') void checkBuild(false);
-    }, 10 * 60 * 1000);
 
     // Hook the Android/Chromium install prompt
     const onBeforeInstall = (e: Event) => {
@@ -135,8 +64,6 @@ export function PWAProvider() {
     document.documentElement.classList.toggle('is-standalone', isStandalone);
 
     return () => {
-      document.removeEventListener('visibilitychange', onVisible);
-      if (buildTimer) clearInterval(buildTimer);
       window.removeEventListener('beforeinstallprompt', onBeforeInstall);
       window.removeEventListener('appinstalled', onInstalled);
     };

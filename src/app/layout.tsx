@@ -6,6 +6,9 @@ import { AuthProvider } from '@/contexts/AuthContext';
 import { LanguageProvider } from '@/contexts/LanguageContext';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import { PWAProvider } from '@/components/PWAProvider';
+import { AppRuntime } from '@/components/pwa/AppRuntime';
+import { bootScript } from '@/lib/pwa/bootScript';
+import { BUILD_ID } from '@/lib/pwa/broklyRuntime';
 import { MobileTableLabeler } from '@/components/MobileTableLabeler';
 import NativeCallTrackerProvider from '@/components/NativeCallTrackerProvider';
 import '../styles/tailwind.css';
@@ -67,6 +70,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className={`${plusJakartaSans.variable} ${fraunces.variable} ${jetbrainsMono.variable}`}>
       <head>
+        {/* First on the page: recovery must work even when no other script loads. */}
+        <script dangerouslySetInnerHTML={{ __html: bootScript(BUILD_ID, process.env.NODE_ENV === 'production') }} />
         <script
           dangerouslySetInnerHTML={{
             __html: `(function(){try{var k='brokly_theme';var p=localStorage.getItem(k)||'system';var d=p==='dark'||(p==='system'&&window.matchMedia('(prefers-color-scheme: dark)').matches);if(d)document.documentElement.classList.add('dark');}catch(e){}})();`,
@@ -78,6 +83,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <LanguageProvider>
             <ThemeProvider>
               {children}
+              <AppRuntime />
               <Toaster position="bottom-right" richColors closeButton />
             </ThemeProvider>
           </LanguageProvider>

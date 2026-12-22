@@ -40,7 +40,8 @@ export default function manifest(): MetadataRoute.Manifest {
       {
         name: 'Dashboard',
         short_name: 'Dashboard',
-        url: '/',
+        // Not plain '/': that is start_url, where a cold launch reopens the last page.
+        url: '/?from=shortcut',
         icons: [{ src: '/icons/icon-192-v2.png', sizes: '192x192' }],
       },
       {

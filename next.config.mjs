@@ -1,14 +1,23 @@
 import { imageHosts } from './image-hosts.config.mjs';
 
+// Unique per deploy, not only per commit: redeploying the same commit still gets a new id. Written back to process.env so
+// every build worker (and the server and browser bundles) gets the same value.
+if (!process.env.BROKLY_BUILD_ID) {
+  const sha = (process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 12);
+  const deploy = (process.env.VERCEL_DEPLOYMENT_ID || '').replace(/^dpl_/, '').slice(0, 10) || Date.now().toString(36);
+  process.env.BROKLY_BUILD_ID = process.env.BUILD_ID || (sha ? `${sha}-${deploy}` : deploy);
+}
+
+const NO_STORE = [{ key: 'Cache-Control', value: 'no-store, max-age=0' }];
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   distDir: process.env.DIST_DIR || '.next',
   outputFileTracingRoot: process.cwd(),
   poweredByHeader: false,
-  // Changes on every deploy: the service worker derives its cache names from it, so each release
-  // starts with fresh caches and the activate step purges the old ones.
+  // The build an open app is running. It compares this with /api/version to notice a new deploy.
   env: {
-    NEXT_PUBLIC_BUILD_ID: process.env.VERCEL_GIT_COMMIT_SHA || process.env.BUILD_ID || String(Date.now()),
+    NEXT_PUBLIC_BUILD_ID: process.env.BROKLY_BUILD_ID,
   },
   serverExternalPackages: [
     '@supabase/ssr',
@@ -60,6 +69,12 @@ const nextConfig = {
           },
         ],
       },
+      // Files that decide which version a phone runs must never come from an HTTP cache.
+      { source: '/sw.js', headers: [...NO_STORE, { key: 'Service-Worker-Allowed', value: '/' }] },
+      { source: '/manifest.webmanifest', headers: NO_STORE },
+      { source: '/offline.html', headers: NO_STORE },
+      { source: '/api/version', headers: NO_STORE },
+      { source: '/api/app-version', headers: NO_STORE },
     ];
   },
   webpack(

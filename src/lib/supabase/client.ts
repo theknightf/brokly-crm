@@ -1,5 +1,6 @@
 import { createBrowserClient } from '@supabase/ssr';
-import { resilientFetch } from '@/lib/resilientFetch';
+import type { Session } from '@supabase/supabase-js';
+import { fetchWithTimeout, resilientFetch } from '@/lib/resilientFetch';
 
 const PFX = 'sb_';
 
@@ -60,7 +61,7 @@ const setCookie = (name: string, value: string, options?: any) => {
   }
 };
 
-const deleteCookie = (name: string) => {
+export const deleteCookie = (name: string) => {
   if (typeof document === 'undefined') return;
   const host = typeof window !== 'undefined' ? window.location.hostname : '';
   const domains = ['', host, host ? `.${host}` : ''].filter(Boolean);
@@ -105,8 +106,7 @@ function renewSession(): Promise<boolean> {
   if (!renewing) {
     renewing = (async () => {
       try {
-        const { data, error } = await createClient().auth.getSession(); // refreshes only if expired
-        return !error && !!data.session;
+        return (await checkSession()).status === 'ok'; // refreshes only if expired
       } catch {
         return false;
       } finally {
@@ -117,6 +117,53 @@ function renewSession(): Promise<boolean> {
     })();
   }
   return renewing;
+}
+
+export type SessionCheck =
+  | { status: 'ok'; session: Session }
+  /** There is no stored session any more: sign in again. */
+  | { status: 'signed-out'; session: null }
+  /** A session is stored but could not be renewed right now. Still signed in: try again. */
+  | { status: 'network'; session: null };
+
+const SESSION_TIMEOUT_MS = 15_000;
+
+/**
+ * The one way to ask "is this user signed in?". `getSession()` alone answers `session: null` both when the user is
+ * signed out and when the token could not be renewed because the phone had no signal for a second.
+ */
+export async function checkSession(): Promise<SessionCheck> {
+  const auth = createClient().auth;
+  // auth-js answers from a cached failure for 60 s after a failed renewal. We only get here when something changed
+  // (launch, back online, app reopened, Retry), so ask the server again. Private field: harmless if it is ever renamed.
+  (auth as unknown as { lastRefreshFailure?: unknown }).lastRefreshFailure = null;
+  try {
+    const result = await Promise.race([
+      auth.getSession(),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), SESSION_TIMEOUT_MS)),
+    ]);
+    if (result?.data.session) return { status: 'ok', session: result.data.session };
+  } catch {
+    /* decided below by what is still stored */
+  }
+  // auth-js deletes the stored session when the server really rejected it.
+  return { status: getToken() ? 'network' : 'signed-out', session: null };
+}
+
+const READ_TIMEOUT_MS = 30_000;
+const PAGE_DATA_TIMEOUT_MS = 20_000;
+const WRITE_TIMEOUT_MS = 120_000;
+
+/**
+ * Longest wait for a same-origin request, or null for none. Requests in flight when iOS suspends the app may never
+ * settle. For page data (RSC) a timeout makes Next.js fall back to a normal page load. File uploads are left alone.
+ */
+function timeoutFor(url: string, init?: RequestInit): number | null {
+  const { pathname, searchParams } = new URL(url, window.location.origin);
+  if (searchParams.has('_rsc')) return PAGE_DATA_TIMEOUT_MS;
+  if (!pathname.startsWith('/api/')) return null;
+  if ((init?.method || 'GET').toUpperCase() === 'GET') return READ_TIMEOUT_MS;
+  return typeof init?.body === 'string' || init?.body == null ? WRITE_TIMEOUT_MS : null;
 }
 
 if (typeof window !== 'undefined' && !(window as any).__sb_patched__) {
@@ -135,14 +182,17 @@ if (typeof window !== 'undefined' && !(window as any).__sb_patched__) {
           : (input as Request).url;
     const sameOrigin = url.startsWith('/') || url.startsWith(window.location.origin);
     if (!sameOrigin) return orig(input, init);
-    const res = await orig(input, withToken(init));
+    const limit = input instanceof Request ? null : timeoutFor(url, init);
+    const send = () =>
+      limit ? fetchWithTimeout(input, withToken(init), limit, orig) : orig(input, withToken(init));
+    const res = await send();
     // Expired access token → renew once, then retry this call with the new token.
     const isApi = url.startsWith('/api/') || url.startsWith(`${window.location.origin}/api/`);
     const body = init?.body;
     const replayable = body == null || typeof body === 'string' || body instanceof URLSearchParams;
     if (res.status === 401 && isApi && replayable && !(input instanceof Request) && getToken()) {
       const ok = await renewSession();
-      if (ok) return orig(input, withToken(init));
+      if (ok) return send();
     }
     return res;
   };
@@ -151,10 +201,27 @@ if (typeof window !== 'undefined' && !(window as any).__sb_patched__) {
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co';
 const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-anon-key';
 
+/**
+ * When the token cannot be renewed, supabase-js silently sends the query as an anonymous visitor. Row security then
+ * answers "no rows", and the app shows an empty list or an unknown role. With a session stored, fail the query instead:
+ * screens show their error / Retry and nothing already on screen is replaced by emptiness.
+ */
+const signedInFetch: typeof fetch = (input, init) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  if (url.includes('/rest/v1/') && getToken()) {
+    const auth = new Headers(init?.headers).get('Authorization');
+    if (auth === `Bearer ${SUPABASE_ANON_KEY}`) {
+      return Promise.reject(new TypeError('Connection problem: the session could not be renewed yet'));
+    }
+  }
+  return resilientFetch(input, init);
+};
+
+/** The browser client. @supabase/ssr keeps a single instance per page, so every call returns the same one. */
 export function createClient() {
   const client = createBrowserClient(SUPABASE_URL, SUPABASE_ANON_KEY,
     {
-      global: { fetch: resilientFetch },
+      global: { fetch: signedInFetch },
       cookies: {
         getAll: () => (canUseCookies() ? fromCookies() : fromStorage()),
         setAll(cookiesToSet) {
@@ -188,38 +255,78 @@ export function createClient() {
   return client;
 }
 
-/** Fired on window when a tab comes back and its realtime connection had been paused. Screens reload on it. */
+/** Fired on window when the app comes back after a while, or back online. Screens reload their data on it. */
 export const RESUME_EVENT = 'brokly:realtime-resumed';
+
+const AWAY_MS = 60_000;
+const OFFLINE_MS = 10_000;
+
+let refreshWanted = false;
+/** Tell every screen to reload its data, once the session is known to be good. */
+export function requestDataRefresh() {
+  refreshWanted = true;
+  void checkSession().then((r) => {
+    if (r.status === 'ok') flushDataRefresh();
+    // Otherwise AuthContext keeps retrying and calls flushDataRefresh() when the session is back.
+  });
+}
+export function flushDataRefresh() {
+  if (!refreshWanted) return;
+  refreshWanted = false;
+  window.dispatchEvent(new Event(RESUME_EVENT));
+}
 
 let pauseInstalled = false;
 /**
- * A tab left in the background keeps its realtime subscriptions open all day, and the database checks
- * every change against each of them. After 60 s hidden the socket is closed; when the tab is shown again
- * it reconnects (the channels rejoin by themselves) and RESUME_EVENT tells screens to reload once.
+ * A tab left in the background keeps its realtime subscriptions open all day, and the database checks every change
+ * against each of them. After 60 s hidden the socket is closed; when the app is shown again it reconnects (the channels
+ * rejoin by themselves) and the screens reload.
+ *
+ * The time away is measured with the clock, not with the timer: iOS suspends timers in the background, so on an iPhone
+ * the 60 s timer never fired and the app came back with a dead socket and old data.
  */
 function pauseRealtimeInBackground(client: any) {
   if (pauseInstalled || typeof document === 'undefined' || !client?.realtime) return;
   pauseInstalled = true;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let paused = false;
+  let hiddenAt = 0;
+  let offlineAt = 0;
+
+  const reconnect = async () => {
+    requestDataRefresh();
+    try {
+      // The old socket may be dead without knowing it. Closing it can hang, so do not wait more than a second.
+      await Promise.race([client.realtime.disconnect(), new Promise((r) => setTimeout(r, 1000))]);
+      client.realtime.connect();
+    } catch {
+      /* realtime unavailable: the screens still reload */
+    }
+  };
+
   document.addEventListener('visibilitychange', () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
     if (document.visibilityState === 'hidden') {
-      if (timer) clearTimeout(timer);
+      hiddenAt = Date.now();
       timer = setTimeout(() => {
         try {
           client.realtime.disconnect();
-          paused = true;
-        } catch {}
-      }, 60_000);
+        } catch {
+          /* already closed */
+        }
+      }, AWAY_MS);
       return;
     }
-    if (timer) clearTimeout(timer);
-    timer = null;
-    if (!paused) return;
-    paused = false;
-    try {
-      client.realtime.connect();
-    } catch {}
-    window.dispatchEvent(new Event(RESUME_EVENT));
+    const away = hiddenAt ? Date.now() - hiddenAt : 0;
+    hiddenAt = 0;
+    if (away >= AWAY_MS) void reconnect();
+  });
+  window.addEventListener('offline', () => {
+    offlineAt = Date.now();
+  });
+  window.addEventListener('online', () => {
+    const gone = offlineAt ? Date.now() - offlineAt : 0;
+    offlineAt = 0;
+    if (gone >= OFFLINE_MS && document.visibilityState === 'visible') void reconnect();
   });
 }

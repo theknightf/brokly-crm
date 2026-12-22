@@ -16,6 +16,12 @@ function injectTokenFromHeader(request: NextRequest): void {
   request.cookies.set(`sb-${getProjectRef()}-auth-token`, token);
 }
 
+/** Pages depend on who is signed in and name the current build's JS files, so no cache may keep a copy. */
+function noStore(response: NextResponse): NextResponse {
+  response.headers.set('Cache-Control', 'private, no-store');
+  return response;
+}
+
 const PUBLIC_PATHS = ['/sign-up-login', '/auth/callback'];
 
 export async function middleware(request: NextRequest) {
@@ -39,22 +45,23 @@ export async function middleware(request: NextRequest) {
   if (!user && !isPublicPath) {
     const url = request.nextUrl.clone();
     url.pathname = '/sign-up-login';
-    return NextResponse.redirect(url);
+    return noStore(NextResponse.redirect(url));
   }
 
   if (user && request.nextUrl.pathname.startsWith('/sign-up-login')) {
     const url = request.nextUrl.clone();
     url.pathname = '/';
-    return NextResponse.redirect(url);
+    return noStore(NextResponse.redirect(url));
   }
 
-  return supabaseResponse;
+  return noStore(supabaseResponse);
 }
 
 export const config = {
   matcher: [
     // Exclude next internals, API routes, favicon, and all static assets
-    // (images, fonts, icons, PWA manifest and service worker) from middleware.
-    '/((?!_next/static|_next/image|api|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2?|webmanifest|json|js)$).*)',
+    // (images, fonts, icons, PWA manifest, service worker and offline page) from middleware.
+    // `offline` without the extension is included because vercel.json's cleanUrls can redirect to it.
+    '/((?!_next/static|_next/image|api|favicon.ico|offline(?:\\.html)?$|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2?|webmanifest|json|js)$).*)',
   ],
 };

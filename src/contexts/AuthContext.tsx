@@ -1,8 +1,10 @@
 'use client';
 
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { createClient } from '@/lib/supabase/client';
-import { useRouter } from 'next/navigation';
+import { checkSession, createClient, deleteCookie, flushDataRefresh } from '@/lib/supabase/client';
+import { usePathname, useRouter } from 'next/navigation';
+import { ConnectionProblem } from '@/components/pwa/ConnectionProblem';
+import { clearLastRoutes } from '@/lib/lastRoute';
 import { normalizeAuthError } from '@/lib/authErrors';
 import { setWhatsAppSenderName } from '@/lib/whatsapp';
 
@@ -10,13 +12,22 @@ const AuthContext = createContext<any>({});
 
 const sleep = (ms: number) => new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), ms));
 
-/** Remove every Supabase auth artefact from the browser (sb-* storage keys and cookies). */
+/** Waits between automatic retries when the session or the profile could not be loaded. */
+const RETRY_WAITS_MS = [2_000, 5_000, 10_000, 20_000, 30_000];
+/** Longest time the first screen may show a skeleton before the Retry screen replaces it. */
+const FIRST_LOAD_TIMEOUT_MS = 12_000;
+
+const PUBLIC_PATHS = ['/sign-up-login', '/reset-password', '/auth'];
+const isPublicPath = (path: string) => PUBLIC_PATHS.some((p) => path.startsWith(p));
+
+/** Remove every Supabase auth artefact from the browser (session keys and cookies) and what was saved for this user. */
 function clearAuthStorage() {
   if (typeof window === 'undefined') return;
+  clearLastRoutes();
   for (const store of [window.localStorage, window.sessionStorage]) {
     try {
       Object.keys(store)
-        .filter((k) => k.startsWith('sb-') || k === 'brokly_session_id')
+        .filter((k) => k.startsWith('sb-') || k.startsWith('sb_') || k === 'brokly_session_id')
         .forEach((k) => store.removeItem(k));
     } catch {
       /* storage blocked */
@@ -27,10 +38,7 @@ function clearAuthStorage() {
       .split(';')
       .map((c) => c.split('=')[0].trim())
       .filter((n) => n.startsWith('sb-'))
-      .forEach((n) => {
-        document.cookie = `${n}=; Max-Age=0; path=/`;
-        document.cookie = `${n}=; Max-Age=0; path=/; domain=${window.location.hostname}`;
-      });
+      .forEach(deleteCookie);
   } catch {
     /* ignore */
   }
@@ -49,10 +57,16 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [profile, setProfile] = useState<any>(null);
   const [session, setSession] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  /** The session or profile could not be loaded (network). Never means "signed out". */
+  const [connectionProblem, setConnectionProblem] = useState(false);
   const supabaseRef = useRef<ReturnType<typeof createClient> | null>(null);
   const getSupabase = () => (supabaseRef.current ??= createClient());
   const router = useRouter();
-  const profileRequestRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
+  const pathname = usePathname() || '/';
+  const profileRequestRef = useRef<{ userId: string; promise: Promise<boolean> } | null>(null);
+  const profileRef = useRef<any>(null);
+  profileRef.current = profile;
+  const retryRef = useRef<{ timer: ReturnType<typeof setTimeout> | null; count: number }>({ timer: null, count: 0 });
   const userRef = useRef<any>(null);
   userRef.current = user;
 
@@ -85,23 +99,25 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     }
   };
 
-  const fetchProfile = async (userId: string) => {
-    // getSession() and onAuthStateChange() both fire on mount; skip the
-    // duplicate in-flight request for the same user.
+  /** True when the profile was read. A failed read keeps the profile already on screen: it says nothing about the user. */
+  const fetchProfile = async (userId: string): Promise<boolean> => {
+    // The first load and onAuthStateChange() both ask on mount; share one request per user.
     if (profileRequestRef.current?.userId === userId) return profileRequestRef.current.promise;
 
     const promise = (async () => {
       try {
-        const { data } = await getSupabase().from('user_profiles').select('*').eq('id', userId).single();
+        const { data, error } = await getSupabase().from('user_profiles').select('*').eq('id', userId).single();
+        if (error || !data) return false;
         // Deactivated accounts are signed out immediately so deactivation takes
         // effect on the very next profile fetch (mount, login, or session change).
-        if (data && data.is_active === false) {
+        if (data.is_active === false) {
           await hardSignOut(false);
-          return;
+          return true;
         }
         setProfile(data);
+        return true;
       } catch {
-        setProfile(null);
+        return false;
       } finally {
         if (profileRequestRef.current?.userId === userId) profileRequestRef.current = null;
       }
@@ -111,81 +127,129 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     return promise;
   };
 
+  const setSignedInUser = (next: any) => {
+    // A different account must never see the previous one's role or name.
+    if (userRef.current && userRef.current.id !== next?.id) setProfile(null);
+    userRef.current = next;
+    setUser(next);
+  };
+
+  /**
+   * Check the session and (re)load the profile. Used on launch, on return to the app, when the network is back and by the
+   * Retry button. A network failure keeps the user signed in and is retried by itself.
+   */
+  const loadSession = async (): Promise<boolean> => {
+    if (retryRef.current.timer) clearTimeout(retryRef.current.timer);
+    retryRef.current.timer = null;
+
+    const check = await checkSession();
+    let ok = false;
+    if (check.status === 'signed-out') {
+      setSession(null);
+      setSignedInUser(null);
+      setProfile(null);
+      ok = true;
+    } else if (check.status === 'ok') {
+      setSession(check.session);
+      if (userRef.current?.id !== check.session.user.id) setSignedInUser(check.session.user);
+      ok = await fetchProfile(check.session.user.id);
+      if (ok) flushDataRefresh();
+    }
+
+    if (ok) {
+      retryRef.current.count = 0;
+      setConnectionProblem(false);
+      setLoading(false);
+    } else {
+      setConnectionProblem(true);
+      const wait = RETRY_WAITS_MS[Math.min(retryRef.current.count, RETRY_WAITS_MS.length - 1)];
+      retryRef.current.count += 1;
+      if (retryRef.current.timer) clearTimeout(retryRef.current.timer);
+      retryRef.current.timer = setTimeout(() => void loadSession(), wait);
+    }
+    return ok;
+  };
+
   useEffect(() => {
     let mounted = true;
-    const init = async () => {
-      // Never let the UI wait forever for the first session: after 8s render with whatever we have.
-      const guard = setTimeout(() => {
-        if (mounted) setLoading(false);
-      }, 8000);
-      try {
-        const { data: { session } } = await getSupabase().auth.getSession();
-        if (!mounted) return;
-        setSession(session);
-        setUser(session?.user ?? null);
-        if (session?.user) {
-          await fetchProfile(session.user.id);
-        }
-      } catch (e) {
-        console.error('[AuthContext] initial session load failed', e);
-      } finally {
-        clearTimeout(guard);
-        if (mounted) setLoading(false);
-      }
-    };
-    init();
+    // Never let the UI wait forever for the first session. The load itself carries on behind the Retry screen.
+    const guard = setTimeout(() => {
+      if (mounted && !profileRef.current) setConnectionProblem(true);
+    }, FIRST_LOAD_TIMEOUT_MS);
+    void loadSession().finally(() => clearTimeout(guard));
 
-    // IMPORTANT: this callback must stay synchronous. supabase-js holds its auth lock while the
-    // callback runs, and any supabase call awaited inside it (like the profile query) waits for
-    // that same lock — a deadlock that freezes sign-out, token refresh and every later request.
-    // Heavy work is deferred with setTimeout so the lock is released first.
+    // IMPORTANT: this callback must stay synchronous and must not await any supabase call: auth-js waits for its
+    // listeners, so a query awaited here (like the profile) can deadlock with the token refresh that triggered it.
     const {
       data: { subscription },
     } = getSupabase().auth.onAuthStateChange((event, session) => {
       if (!mounted) return;
-      // supabase-js re-announces SIGNED_IN for the SAME user whenever the tab regains focus or the token is
-      // re-validated. Treating that as a new login put the whole app back on its loading skeleton (the "site
-      // refreshes by itself" problem). Same user already loaded: nothing changed, do nothing.
-      if (event === 'SIGNED_IN' && session?.user && userRef.current?.id === session.user.id) {
-        setSession(session);
-        return;
-      }
-      setSession(session);
-      setUser(session?.user ?? null);
       if (!session?.user) {
+        // Only SIGNED_OUT means signed out. INITIAL_SESSION is also empty when the token could not be renewed
+        // because of the network; loadSession() handles that case.
+        if (event !== 'SIGNED_OUT') return;
+        setSession(null);
+        setSignedInUser(null);
         setProfile(null);
         setLoading(false);
         return;
       }
-      // Token refreshes do not change the profile; only (re)load it on sign-in / initial session.
-      if (event === 'TOKEN_REFRESHED') return;
+      setSession(session);
+      // supabase-js re-announces SIGNED_IN for the SAME user whenever the tab regains focus or the token is
+      // re-validated. Treating that as a new login put the whole app back on its loading skeleton.
+      if (userRef.current?.id === session.user.id) {
+        if (event === 'USER_UPDATED') setUser(session.user);
+        return;
+      }
+      setSignedInUser(session.user);
       setLoading(true);
       setTimeout(() => {
-        if (!mounted) return;
-        fetchProfile(session.user.id).finally(() => {
-          if (mounted) setLoading(false);
-        });
+        if (mounted) void loadSession();
       }, 0);
     });
 
+    // Back in the app, or back online: renew the session if needed and re-read the profile (a name, role or
+    // deactivation may have changed). Several of these events fire together, so they are throttled.
+    let last = 0;
+    const recheck = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - last < 3000) return;
+      last = Date.now();
+      if (userRef.current?.id || retryRef.current.timer) void loadSession();
+    };
+    document.addEventListener('visibilitychange', recheck);
+    window.addEventListener('pageshow', recheck);
+    window.addEventListener('online', recheck);
+
+    const retry = retryRef.current;
     return () => {
       mounted = false;
+      clearTimeout(guard);
+      if (retry.timer) clearTimeout(retry.timer);
       subscription.unsubscribe();
+      document.removeEventListener('visibilitychange', recheck);
+      window.removeEventListener('pageshow', recheck);
+      window.removeEventListener('online', recheck);
     };
-  }, []);
-
-  // Names/roles can be edited elsewhere (an admin renaming you, another tab): re-read the profile
-  // whenever the app becomes visible again so a stale name never lingers.
-  useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState === 'visible' && userRef.current?.id) {
-        void fetchProfile(userRef.current.id);
-      }
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // The session is really gone (expired, revoked, signed out elsewhere) while a private page is open: go to the login
+  // page instead of showing that page to nobody. The cookies go first, or the middleware would send us straight back.
+  const signedOut = !loading && !user && !connectionProblem;
+  useEffect(() => {
+    if (!signedOut || isPublicPath(pathname)) return;
+    clearAuthStorage();
+    const key = 'brokly:login-redirect';
+    let recent = false;
+    try {
+      recent = Date.now() - Number(sessionStorage.getItem(key) || 0) < 15_000;
+      sessionStorage.setItem(key, String(Date.now()));
+    } catch {
+      /* storage blocked */
+    }
+    if (recent) setConnectionProblem(true);
+    else window.location.replace('/sign-up-login');
+  }, [signedOut, pathname]);
 
   const signUp = async (email: string, password: string, metadata: Record<string, any> = {}) => {
     // Self-signup can never claim a privileged role (backed by the
@@ -232,8 +296,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       // This prevents the dashboard from rendering as an anonymous user until
       // a manual browser refresh.
       setSession(data.session);
-      setUser(data.user);
-      await fetchProfile(data.user.id);
+      setSignedInUser(data.user);
+      if (!(await fetchProfile(data.user.id))) void loadSession();
       // Activity session is started automatically by useActivityTracker when
       // `user` is set by onAuthStateChange. Avoid refreshing the current route
       // here; the login screen performs the navigation immediately after this
@@ -320,5 +384,11 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     getUserProfile,
   };
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  // Only before anything was loaded: with a profile on screen the page stays, and the retry happens quietly behind it.
+  const blocked = connectionProblem && !profile && !isPublicPath(pathname);
+  return (
+    <AuthContext.Provider value={value}>
+      {blocked ? <ConnectionProblem onRetry={loadSession} /> : children}
+    </AuthContext.Provider>
+  );
 };

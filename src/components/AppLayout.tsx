@@ -11,6 +11,7 @@ import DeductionAlertProvider from './DeductionAlertProvider';
 // The assistant (chat SDK, voice) is only needed once someone opens it, so it is loaded after the page is interactive.
 const AssistantChatWidget = dynamic(() => import('./assistant/AssistantChatWidget'), { ssr: false });
 import { useLanguage } from '@/contexts/LanguageContext';
+import { useResumeKey } from '@/hooks/useResumeKey';
 import { usePwaAgentRestriction, isPwaAgentAllowedPath, PWA_AGENT_HOME } from '@/hooks/usePwaAgentRestriction';
 import { useAuth } from '@/contexts/AuthContext';
 import { isItRole, isOfficeGirlRole } from '@/lib/roles';
@@ -28,6 +29,7 @@ export default function AppLayout({ children, fill = false }: AppLayoutProps) {
   const pathname = usePathname();
   const { lang, t } = useLanguage();
   const isDashboard = pathname === '/';
+  const resumeKey = useResumeKey(pathname || '/');
 
   // Installed app + plain sales agent: only Leads and Follow-ups (same as the phone app).
   const pwaAgent = usePwaAgentRestriction();
@@ -95,7 +97,7 @@ export default function AppLayout({ children, fill = false }: AppLayoutProps) {
                 {t('common.back')}
               </button>
             )}
-            {children}
+            <React.Fragment key={resumeKey}>{children}</React.Fragment>
           </div>
         </main>
       </div>

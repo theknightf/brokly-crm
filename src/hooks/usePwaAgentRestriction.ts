@@ -16,7 +16,18 @@ export function isPwaAgentAllowedPath(path: string): boolean {
   return PWA_AGENT_ALLOWED_PATHS.some((a) => p === a || p.startsWith(a + '/'));
 }
 
-function isPlainSalesAgent(role?: string | null): boolean {
+export function isStandaloneApp(): boolean {
+  try {
+    return (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (navigator as { standalone?: boolean }).standalone === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isPlainSalesAgent(role?: string | null): boolean {
   const r = String(role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   return r === 'agent' || r === 'sales';
 }

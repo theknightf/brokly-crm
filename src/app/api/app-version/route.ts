@@ -3,8 +3,8 @@ import { NextResponse } from 'next/server';
 export const dynamic = 'force-dynamic';
 
 /**
- * GET /api/app-version -> { build }. The id of the deployment that is serving right now. The installed app compares it with
- * the build it was loaded from, so a phone that kept the app open for days notices a new version and updates itself.
+ * GET /api/app-version -> { build }. Same answer as /api/version. Kept because phones that still run a build from before
+ * that route existed poll this one, and it is how they notice the new version. Do not remove.
  */
 export async function GET() {
   return NextResponse.json(

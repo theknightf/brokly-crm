@@ -1,63 +1,124 @@
-/* Brokly PWA service worker
- * Cache strategy:
- *  - _next/static assets: cache-first (immutable hashed filenames)
- *  - icons/fonts/images: cache-first
- *  - page navigations: network-first (8s timeout) with offline fallback
- *  - API requests + Supabase + _next/data (RSC payloads): network-only, NEVER cached
- *  2026-09-05: v1.2.0 — bypass _next/data to kill stale-chunk infinite loads,
- *  navigation timeout so flaky networks fall back instead of hanging.
+/* Brokly service worker: push notifications + an offline page. Nothing else.
+ *
+ * It never caches HTML, RSC payloads, /api, auth, Supabase data or JS chunks. The previous versions did, and that is
+ * what left iPhones on an old build or on the wrong page (docs/pwa-recovery.md). Do not add page or asset caching here.
+ *
+ * Always served from /sw.js with no-store. It must not contain a build id: it only needs to change when its own code does.
+ * Phones that still have an older registration (/sw.js?v=<old build>) fetch this same file and are repaired by `activate`.
  */
-// Version comes from the registration URL (/sw.js?v=<build id>), so it changes on every deploy.
-const BUILD = new URL(self.location.href).searchParams.get('v') || 'dev';
-const VERSION = `brokly-${BUILD}`;
-const STATIC_CACHE = `${VERSION}-static`;
-const SHELL_CACHE = `${VERSION}-shell`;
-const RUNTIME_CACHE = `${VERSION}-runtime`;
+const OFFLINE_CACHE = 'brokly-offline-v2';
+const OFFLINE_URL = '/offline.html';
+const OFFLINE_MARK = 'brokly-offline-page';
+const NAV_TIMEOUT_MS = 25000;
 
-// Navigation network timeout — hanging fetch must fall back, never spin forever.
-const NAV_TIMEOUT_MS = 8000;
+const FALLBACK_HTML =
+  '<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+  '<title>Brokly</title><body style="margin:0;background:#0f1115;color:#e7e9ee;font-family:system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center">' +
+  '<div data-page="brokly-offline-page"><h1 style="font-size:20px">مفيش اتصال بالإنترنت</h1>' +
+  '<button onclick="location.reload()" style="min-height:44px;padding:0 24px;border:0;border-radius:12px;background:#84cc16;font-weight:800">إعادة المحاولة</button></div>' +
+  '<script>addEventListener("online",function(){location.reload()})</script></body></html>';
 
-function fetchWithTimeout(request, ms) {
-  return Promise.race([
-    fetch(request),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('nav-timeout')), ms)),
-  ]);
+function htmlResponse(html) {
+  return new Response(html, {
+    status: 200,
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+  });
 }
 
-const STATIC_ASSETS = [
-  '/icons/icon-192-v2.png',
-  '/icons/icon-512-v2.png',
-  '/icons/icon-maskable-512-v2.png',
-  '/icons/apple-touch-icon-v2.png',
-  '/offline',
-];
+// Stored as a brand-new Response: iOS refuses a page answered with a *redirected* response, and the marker check stops a
+// login page (or any other redirect target) from being saved as the offline page.
+async function storeOfflinePage() {
+  const res = await fetch(OFFLINE_URL, { cache: 'reload', credentials: 'omit' });
+  const html = res.ok ? await res.text() : '';
+  if (!html.includes(OFFLINE_MARK)) return;
+  const cache = await caches.open(OFFLINE_CACHE);
+  await cache.put(OFFLINE_URL, htmlResponse(html));
+}
+
+async function offlinePage() {
+  try {
+    const cache = await caches.open(OFFLINE_CACHE);
+    const hit = await cache.match(OFFLINE_URL);
+    if (hit) return hit;
+  } catch {
+    /* storage unavailable: use the built-in page */
+  }
+  return htmlResponse(FALLBACK_HTML);
+}
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches
-      .open(STATIC_CACHE)
-      .then((cache) => cache.addAll(STATIC_ASSETS))
-      .then(() => self.skipWaiting())
-  );
+  // The offline page is a nice-to-have: failing to store it must never stop this worker from replacing a broken one.
+  event.waitUntil(storeOfflinePage().catch(() => {}));
+  self.skipWaiting();
 });
+
+/** Pages from the current app answer this ping (see bootScript.ts); pages from the old, cached app do not. */
+function isCurrentPage(client) {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => resolve(false), 1500);
+    channel.port1.onmessage = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    client.postMessage({ type: 'BROKLY_PING' }, [channel.port2]);
+  });
+}
+
+async function reloadOldPages() {
+  const windows = await self.clients.matchAll({ type: 'window' });
+  await Promise.all(
+    windows.map(async (client) => {
+      if (await isCurrentPage(client)) return;
+      try {
+        await client.navigate(client.url);
+      } catch {
+        /* the page is closing, or the browser refused: its own version check takes over */
+      }
+    })
+  );
+}
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((key) => key !== STATIC_CACHE && key !== SHELL_CACHE && key !== RUNTIME_CACHE)
-            .map((key) => caches.delete(key))
-        )
-      )
-      .then(() => self.clients.claim())
+    (async () => {
+      let oldCaches = [];
+      try {
+        oldCaches = (await caches.keys()).filter((key) => key !== OFFLINE_CACHE);
+        await Promise.all(oldCaches.map((key) => caches.delete(key)));
+      } catch {
+        /* storage unavailable */
+      }
+      await self.clients.claim();
+      // Runs once per phone: the next activation finds no old caches. Deliberately not awaited, because a reload has to
+      // wait for this activation to finish.
+      if (oldCaches.length) void reloadOldPages();
+    })()
   );
 });
 
 self.addEventListener('message', (event) => {
   if (event.data === 'SKIP_WAITING') self.skipWaiting();
+});
+
+self.addEventListener('fetch', (event) => {
+  // Only full page loads, and only to answer with the offline page when the network fails.
+  if (event.request.mode !== 'navigate') return;
+  event.respondWith(
+    (async () => {
+      let timer;
+      try {
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('navigation timeout')), NAV_TIMEOUT_MS);
+        });
+        return await Promise.race([fetch(event.request), timeout]);
+      } catch {
+        return offlinePage();
+      } finally {
+        clearTimeout(timer);
+      }
+    })()
+  );
 });
 
 self.addEventListener('push', (event) => {
@@ -86,110 +147,43 @@ self.addEventListener('push', (event) => {
   event.waitUntil(self.registration.showNotification(title, options));
 });
 
+/** Ask an open page to move to `path` itself, so it can protect unsaved input. False when the page does not answer. */
+function askPageToOpen(client, path) {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => resolve(false), 1500);
+    channel.port1.onmessage = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    client.postMessage({ type: 'BROKLY_OPEN', path }, [channel.port2]);
+  });
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const url = (event.notification.data && event.notification.data.url) || '/';
+  // Same-origin paths only, whatever the payload says.
+  let path = '/';
+  try {
+    const url = new URL((event.notification.data && event.notification.data.url) || '/', self.location.origin);
+    if (url.origin === self.location.origin) path = url.pathname + url.search + url.hash;
+  } catch {
+    /* keep '/' */
+  }
   event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      for (const client of clientList) {
-        if ('focus' in client) return client.focus();
+    (async () => {
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const client = windows.find((c) => c.visibilityState === 'visible') || windows[0];
+      if (!client) {
+        // The marker tells the app this is a notification launch, so it does not restore the last page over it.
+        await self.clients.openWindow(path === '/' ? '/?from=notification' : path);
+        return;
       }
-      return clients.openWindow(url);
-    })
-  );
-});
-
-self.addEventListener('fetch', (event) => {
-  const request = event.request;
-  const url = new URL(request.url);
-
-  // Cross-origin (Supabase, CDNs, tracking) — never touch, always network.
-  if (url.origin !== self.location.origin) return;
-  // Explicit Supabase bypass (in case REST is ever same-origin proxied).
-  if (url.hostname.includes('supabase.co') || url.hostname.includes('supabase.in')) return;
-
-  // Never cache API calls, RSC flight payloads, or non-GET requests.
-  // /_next/data/* MUST stay network-only: caching it serves stale page data
-  // and dead buildIds after deploys (infinite loading / frozen pages).
-  if (request.method !== 'GET') return;
-  if (url.pathname.startsWith('/api/')) return;
-  if (url.pathname.startsWith('/_next/data/')) return;
-  // RSC flight payloads (client-side page switches): straight to the network, never cached. They used to
-  // fall through to the cache-everything rule below, which could serve a stale page or stall navigation.
-  if (url.searchParams.has('_rsc') || request.headers.get('RSC') === '1') return;
-  // Auth flows and anything user-specific are always network-only (never cached, never delayed).
-  if (url.pathname.startsWith('/auth/') || url.pathname.startsWith('/api/auth')) return;
-  if (url.pathname.endsWith('/revalidate')) return;
-
-  // App shell navigations: network-first with TIMEOUT + offline fallback.
-  // The timeout is the freeze fix: a hanging network must fall back to cache
-  // instead of leaving the page loading forever.
-  if (request.mode === 'navigate') {
-    event.respondWith(
-      fetchWithTimeout(request, NAV_TIMEOUT_MS)
-        .then((response) => {
-          // Only the plain, non-redirected home shell is cached: never a login redirect or a page of another user.
-          if (response && response.ok && !response.redirected && url.pathname === '/') {
-            const copy = response.clone();
-            caches.open(SHELL_CACHE).then((cache) => cache.put('/', copy));
-          }
-          return response;
-        })
-        .catch(() =>
-          caches.match('/').then((cached) => cached || caches.match(request).then((r) => r || caches.match('/offline')).then((r) => r || Response.error()))
-        )
-    );
-    return;
-  }
-
-  // Hashed static chunks: cache-first (immutable)
-  if (url.pathname.startsWith('/_next/static/')) {
-    event.respondWith(
-      caches.match(request).then(
-        (cached) =>
-          cached ||
-          fetch(request).then((response) => {
-            if (response.ok) {
-              const copy = response.clone();
-              caches.open(STATIC_CACHE).then((cache) => cache.put(request, copy));
-            }
-            return response;
-          })
-      )
-    );
-    return;
-  }
-
-  // Icons, images, fonts: cache-first
-  if (/\.(png|jpe?g|webp|avif|svg|gif|ico|woff2?|ttf)$/i.test(url.pathname)) {
-    event.respondWith(
-      caches.match(request).then(
-        (cached) =>
-          cached ||
-          fetch(request).then((response) => {
-            if (response.ok) {
-              const copy = response.clone();
-              caches.open(STATIC_CACHE).then((cache) => cache.put(request, copy));
-            }
-            return response;
-          })
-      )
-    );
-    return;
-  }
-
-  // Everything else (same-origin docs, manifest, misc): network-first with
-  // runtime-cache fallback. Kept OUT of STATIC_CACHE so generic responses can
-  // never poison immutable-asset lookups or survive version purges wrongly.
-  event.respondWith(
-    fetch(request)
-      .then((response) => {
-        if (response.ok) {
-          const copy = response.clone();
-          caches.open(RUNTIME_CACHE).then((cache) => cache.put(request, copy));
-        }
-        return response;
-      })
-      .catch(() => caches.match(request).then((cached) => cached || Response.error()))
+      const focused = (await client.focus().catch(() => null)) || client;
+      // '/' is the default when a notification has no page of its own: just bring the app forward, as before.
+      if (path === '/') return;
+      if (await askPageToOpen(focused, path)) return;
+      await focused.navigate(path).catch(() => self.clients.openWindow(path));
+    })()
   );
 });
