@@ -2,6 +2,7 @@
 import React from 'react';
 import LoginForm from './LoginForm';
 import AuthBrandPanel from './AuthBrandPanel';
+import HolidayBanner from '@/components/HolidayBanner';
 
 export default function AuthScreen() {
   return (
@@ -21,6 +22,8 @@ export default function AuthScreen() {
             </div>
             <span className="font-bold text-xl text-foreground">RealtyFlow</span>
           </div>
+
+          <HolidayBanner className="mb-8" />
 
           {/* Header */}
           <div className="mb-8">

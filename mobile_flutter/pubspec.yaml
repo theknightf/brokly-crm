@@ -33,6 +33,10 @@ dev_dependencies:
 flutter:
   uses-material-design: true
 
+  # Rendered from public/assets/holiday/*.svg (the website uses the SVGs).
+  assets:
+    - assets/holiday/
+
   # Same typeface as the website (Plus Jakarta Sans, SIL OFL — see assets/fonts/OFL.txt).
   fonts:
     - family: PlusJakartaSans

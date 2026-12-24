@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/widgets/holiday_banner.dart';
 import '../../state/auth_provider.dart';
 import 'forgot_password_dialog.dart';
 
@@ -68,6 +69,8 @@ class _LoginScreenState extends State<LoginScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    const HolidayBanner(),
+
                     // Brand Logo Icon
                     Center(
                       child: Container(

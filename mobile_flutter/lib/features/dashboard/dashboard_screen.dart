@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../core/utils/whatsapp_utils.dart';
+import '../../core/widgets/holiday_banner.dart';
 import '../../data/models/dashboard_summary_model.dart';
 import '../../data/models/follow_up_model.dart';
 import '../../data/models/lead_model.dart';
@@ -182,6 +183,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
               children: [
+                const HolidayBanner(),
                 DashboardHeader(
                   onAttendanceTap: () => widget.onNavigateTab?.call(2),
                 ),

@@ -6,6 +6,7 @@ import '../../core/realtime_pause.dart';
 import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/tr.dart';
+import '../../core/widgets/holiday_banner.dart';
 import '../../core/widgets/premium.dart';
 import '../../data/services/pending_call_saves.dart';
 import '../../data/services/supabase_service.dart';
@@ -119,6 +120,7 @@ class _SalesHomeScreenState extends State<SalesHomeScreen> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(AppSpacing.page, AppSpacing.lg, AppSpacing.page, AppSpacing.listBottom),
           children: [
+            const HolidayBanner(),
             Semantics(
               header: true,
               child: Text(

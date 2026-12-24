@@ -7,6 +7,7 @@ import Sidebar from './Sidebar';
 import Topbar from './Topbar';
 import MobileBottomNav from './MobileBottomNav';
 import QuickActions from './QuickActions';
+import HolidayBanner from './HolidayBanner';
 import DeductionAlertProvider from './DeductionAlertProvider';
 // The assistant (chat SDK, voice) is only needed once someone opens it, so it is loaded after the page is interactive.
 const AssistantChatWidget = dynamic(() => import('./assistant/AssistantChatWidget'), { ssr: false });
@@ -97,6 +98,7 @@ export default function AppLayout({ children, fill = false }: AppLayoutProps) {
                 {t('common.back')}
               </button>
             )}
+            {isDashboard && <HolidayBanner className="mb-6" />}
             <React.Fragment key={resumeKey}>{children}</React.Fragment>
           </div>
         </main>
