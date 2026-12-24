@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart' show DateFormat;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_spacing.dart';
+import '../../../core/theme/app_text_styles.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/currency_formatter.dart';
 import '../../../core/utils/stage_note_guard.dart';
 import '../../../core/utils/tr.dart';
@@ -198,6 +202,7 @@ class LogCallDialog extends StatefulWidget {
       // A swipe-down would silently throw away the call outcome that was just entered.
       enableDrag: false,
       backgroundColor: Colors.transparent,
+      elevation: 0,
       builder: (_) => LogCallDialog(
         lead: lead,
         initialChannel: initialChannel,
@@ -216,11 +221,14 @@ class LogCallDialog extends StatefulWidget {
 class _LogCallDialogState extends State<LogCallDialog> {
   late String _channel;
   String _outcome = 'Answered';
-  late int _durationSeconds;
+  // Notifiers, so dragging the slider or typing repaints only the part that shows the value.
+  late final ValueNotifier<int> _duration;
   DeviceCallMetadata? _meta; // the device call, once read (maybe after the popup is already open)
   bool _outcomeTouched = false;
   bool _durationTouched = false;
   final _notesController = TextEditingController();
+  // Keeps the text field (and its focus) alive when the sheet switches to the short-screen layout.
+  final _composerKey = GlobalKey();
   bool _isSubmitting = false;
   // Sales users cannot change the stage without a written note (owners and admins can). Strict until the role is known.
   bool _noteRequired = true;
@@ -353,6 +361,17 @@ class _LogCallDialogState extends State<LogCallDialog> {
     ),
   ];
 
+  /// Tile order on screen: the everyday results first, related ones side by side. One key = a full-width tile.
+  static const List<List<String>> _outcomeRows = [
+    ['Answered', 'No Answer'],
+    ['Interested', 'Not Interested'],
+    ['Follow-up', 'No Answer At All'],
+    ['Meeting', 'Schedule Meeting'],
+    ['Follow Up After Meeting'],
+    ['Site Visit', 'Won Deal'],
+    ['Wrong Phone', 'Closed Number'],
+  ];
+
   static const List<String> _quickNoteTemplates = [
     'Sent Brochure via WhatsApp',
     'Requested callback tomorrow',
@@ -366,7 +385,7 @@ class _LogCallDialogState extends State<LogCallDialog> {
     super.initState();
     _channel = widget.initialChannel;
     _meta = widget.capturedMetadata;
-    _durationSeconds = _meta?.durationSeconds ?? widget.initialDurationSeconds;
+    _duration = ValueNotifier(_meta?.durationSeconds ?? widget.initialDurationSeconds);
     if (_meta != null) {
       _outcome = _meta!.detectedOutcome;
     }
@@ -374,7 +393,7 @@ class _LogCallDialogState extends State<LogCallDialog> {
       if (!mounted || m == null) return;
       setState(() {
         _meta = m;
-        if (!_durationTouched) _durationSeconds = m.durationSeconds;
+        if (!_durationTouched) _duration.value = m.durationSeconds;
         if (!_outcomeTouched) _outcome = m.detectedOutcome;
       });
     }).catchError((_) {});
@@ -390,6 +409,7 @@ class _LogCallDialogState extends State<LogCallDialog> {
 
   @override
   void dispose() {
+    _duration.dispose();
     _notesController.dispose();
     _calcPriceCtrl.dispose();
     _calcDownPctCtrl.dispose();
@@ -438,7 +458,6 @@ class _LogCallDialogState extends State<LogCallDialog> {
     _notesController.selection = TextSelection.fromPosition(
       TextPosition(offset: _notesController.text.length),
     );
-    setState(() {});
   }
 
   Future<void> _submit() async {
@@ -471,7 +490,7 @@ class _LogCallDialogState extends State<LogCallDialog> {
       contactPhone: widget.lead.phone,
       channel: _channel,
       direction: _meta?.direction ?? 'outgoing',
-      durationSeconds: _channel == 'Call' ? _durationSeconds : 0,
+      durationSeconds: _channel == 'Call' ? _duration.value : 0,
       outcome: _outcome,
       notes: _notesController.text.trim(),
       // Always carry a client_ref: it makes a retry update the same call-log row instead of adding a duplicate.
@@ -527,510 +546,424 @@ class _LogCallDialogState extends State<LogCallDialog> {
     }());
   }
 
+  void _selectOutcome(String key) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _outcomeTouched = true;
+      _outcome = key;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    final selectedOpt = _selectedOption;
+    final p = context.palette;
+    final header = _buildHeader(p);
+    final body = _buildBody(p);
+    final composer = KeyedSubtree(key: _composerKey, child: _buildComposer(p));
 
-    return Container(
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.90,
-      ),
-      padding: EdgeInsets.only(
-        left: 20,
-        right: 20,
-        top: 16,
-        bottom: 20 + bottomInset,
-      ),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF141820) : Colors.white,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border.all(
-          color: isDark ? const Color(0xFF282D38) : AppColors.lightBorder,
-        ),
-      ),
-      child: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Drag Handle
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                margin: const EdgeInsets.only(bottom: 14),
-                decoration: BoxDecoration(
-                  color: isDark ? Colors.white24 : Colors.black12,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-
-            // Header Banner
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: AppColors.neonLime.withAlpha(30),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.neonLime.withAlpha(90)),
-                  ),
-                  child: const Center(
-                    child: Icon(LucideIcons.phoneCall, size: 20, color: AppColors.neonLime),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text(
-                            widget.isPostCallPopup ? 'Post-Call Summary' : 'Log Touchpoint',
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w800,
-                              color: isDark ? Colors.white : const Color(0xFF0F172A),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: selectedOpt.color.withAlpha(25),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: selectedOpt.color.withAlpha(80)),
-                            ),
-                            child: Text(
-                              '→ ${selectedOpt.nextStage}',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w800,
-                                color: selectedOpt.color,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        '${widget.lead.name.isNotEmpty ? widget.lead.name : "Lead"} • ${widget.lead.phone}',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569),
-                        ),
-                      ),
-                      if (widget.lead.project != null && widget.lead.project!.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            'Project: ${widget.lead.project}',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.neonLime,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  icon: const Icon(LucideIcons.x, size: 20),
-                  onPressed: () => Navigator.pop(context),
-                ),
-              ],
-            ),
-            if (_meta != null) ...[
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF10B981).withAlpha(20),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFF10B981).withAlpha(80)),
-                ),
-                child: Row(
+    // While a save is being prepared (at most 3 s) the sheet stays open: closing it then would drop the entry.
+    return PopScope(
+      canPop: !_isSubmitting,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.92),
+        child: Material(
+          color: p.card,
+          shape: RoundedRectangleBorder(
+            borderRadius: AppRadius.sheet,
+            side: BorderSide(color: p.border),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: _KeyboardPadding(
+            child: LayoutBuilder(
+              builder: (context, box) {
+                // Short of height (small phone with the keyboard open): the header scrolls away first, the note and
+                // Save stay pinned. Only when even those do not fit (landscape + keyboard) does everything scroll.
+                final scaler = MediaQuery.textScalerOf(context);
+                final pinHeader = box.maxHeight >= scaler.scale(340);
+                final pinComposer = box.maxHeight >= scaler.scale(250);
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Icon(LucideIcons.checkCircle2, size: 15, color: Color(0xFF10B981)),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Device Call Synced: ${_meta!.callTypeLabel} (${_meta!.detectedOutcome}) • ${_meta!.durationSeconds}s • ${DateFormat('HH:mm:ss').format(_meta!.timestamp.toLocal())}',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF10B981),
+                    if (pinHeader) header,
+                    Flexible(
+                      child: SingleChildScrollView(
+                        reverse: !pinComposer, // keeps the note, at the end, in view
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [if (!pinHeader) header, body, if (!pinComposer) composer],
                         ),
                       ),
                     ),
+                    if (pinComposer) composer,
                   ],
-                ),
-              ),
-            ],
-            const SizedBox(height: 14),
-
-            // Channel Selector + Quick Payment Calculator Toggle
-            Row(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: _channels.map((ch) {
-                        final isSelected = ch == _channel;
-                        return Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: ChoiceChip(
-                            label: Text(ch),
-                            selected: isSelected,
-                            selectedColor: AppColors.neonLime,
-                            labelStyle: TextStyle(
-                              color: isSelected
-                                  ? const Color(0xFF142407)
-                                  : (isDark ? Colors.white70 : Colors.black87),
-                              fontWeight: FontWeight.w700,
-                              fontSize: 11.5,
-                            ),
-                            onSelected: (val) {
-                              if (val) setState(() => _channel = ch);
-                            },
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                  ),
-                ),
-                TextButton.icon(
-                  onPressed: () => setState(() => _showQuickCalc = !_showQuickCalc),
-                  icon: Icon(
-                    LucideIcons.calculator,
-                    size: 14,
-                    color: _showQuickCalc ? AppColors.neonLime : const Color(0xFF38BDF8),
-                  ),
-                  label: Text(
-                    _showQuickCalc ? 'Hide Calc' : 'Payment Calc',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: _showQuickCalc ? AppColors.neonLime : const Color(0xFF38BDF8),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-
-            // Expandable Quick Payment Plan Calculator (matching PostCallOutcomeModal.tsx)
-            if (_showQuickCalc) ...[
-              const SizedBox(height: 8),
-              _buildInlinePaymentCalculator(isDark),
-            ],
-
-            const SizedBox(height: 14),
-
-            // Selectable Call Outcome Actions Grid
-            Text(
-              'Select Call Outcome / نتيجة المكالمة',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w800,
-                color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155),
-              ),
-            ),
-            const SizedBox(height: 8),
-            GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: _outcomeOptions.length,
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                mainAxisSpacing: 8,
-                crossAxisSpacing: 8,
-                childAspectRatio: 2.75,
-              ),
-              itemBuilder: (context, index) {
-                final opt = _outcomeOptions[index];
-                final isSelected = opt.key == _outcome;
-                return InkWell(
-                  onTap: () => setState(() {
-                    _outcomeTouched = true;
-                    _outcome = opt.key;
-                  }),
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? opt.color.withAlpha(isDark ? 45 : 25)
-                          : (isDark ? const Color(0xFF1C212B) : const Color(0xFFF8FAFC)),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: isSelected
-                            ? opt.color
-                            : (isDark ? const Color(0xFF282D38) : const Color(0xFFE2E8F0)),
-                        width: isSelected ? 1.6 : 1.0,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 28,
-                          height: 28,
-                          decoration: BoxDecoration(
-                            color: opt.color.withAlpha(30),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Icon(opt.icon, size: 15, color: opt.color),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                opt.label,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w800,
-                                  color: isSelected
-                                      ? opt.color
-                                      : (isDark ? Colors.white : const Color(0xFF0F172A)),
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              Text(
-                                opt.labelAr,
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
-                                  color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (isSelected)
-                          Icon(LucideIcons.checkCircle2, size: 15, color: opt.color),
-                      ],
-                    ),
-                  ),
                 );
               },
             ),
+          ),
+        ),
+      ),
+    );
+  }
 
-            // Conditional Follow-up / Meeting Date & Time Section
-            if (_needsSchedule) ...[
-              const SizedBox(height: 14),
+  // ── Header: who was called, and the stage the lead will move to ─────────────
+
+  Widget _buildHeader(AppPalette p) {
+    final text = context.text;
+    final lead = widget.lead;
+    final hasProject = lead.project != null && lead.project!.isNotEmpty;
+
+    return Padding(
+      padding: const EdgeInsetsDirectional.fromSTEB(AppSpacing.lg, AppSpacing.sm, AppSpacing.xs, AppSpacing.sm),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 36,
+            height: 4,
+            margin: const EdgeInsetsDirectional.only(end: AppSpacing.md, bottom: AppSpacing.sm),
+            decoration: BoxDecoration(color: p.border, borderRadius: BorderRadius.circular(AppRadius.pill)),
+          ),
+          Row(
+            children: [
               Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF1C212B) : const Color(0xFFF1F5F9),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: selectedOpt.color.withAlpha(90),
-                  ),
-                ),
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(color: p.accentSoft, borderRadius: BorderRadius.circular(AppRadius.sm)),
+                child: Icon(LucideIcons.phoneCall, size: 20, color: p.accent),
+              ),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Row(
-                          children: [
-                            Icon(LucideIcons.calendarClock, size: 15, color: selectedOpt.color),
-                            const SizedBox(width: 6),
-                            Text(
-                              _outcome == 'Schedule Meeting' || _outcome == 'Site Visit'
-                                  ? 'Schedule Meeting / Site Visit'
-                                  : 'Schedule Next Follow-up',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w800,
-                                color: isDark ? Colors.white : const Color(0xFF0F172A),
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (_scheduledDate != null)
-                          InkWell(
-                            onTap: () => setState(() => _scheduledDate = null),
-                            child: const Text(
-                              'Skip',
-                              style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
-                            ),
+                        Flexible(
+                          child: Text(
+                            widget.isPostCallPopup ? 'Post-Call Summary' : 'Log Touchpoint',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: text.labelSmall?.copyWith(letterSpacing: 0),
                           ),
+                        ),
+                        const SizedBox(width: AppSpacing.sm),
+                        Flexible(child: _StageBadge(stage: _selectedOption.nextStage)),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    // Quick Date Presets
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
+                    Text(
+                      lead.name.isNotEmpty ? lead.name : 'Lead',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.titleLarge,
+                    ),
+                    Text.rich(
+                      TextSpan(
                         children: [
-                          _buildDatePresetChip('Today', 0, isDark),
-                          const SizedBox(width: 6),
-                          _buildDatePresetChip('Tomorrow', 1, isDark),
-                          const SizedBox(width: 6),
-                          _buildDatePresetChip('In 2 Days', 2, isDark),
-                          const SizedBox(width: 6),
-                          _buildDatePresetChip('Next Week', 7, isDark),
+                          TextSpan(text: '\u2066${lead.phone}\u2069'), // isolated, so "+20…" reads correctly in RTL
+                          if (hasProject)
+                            TextSpan(
+                              text: '  •  Project: ${lead.project}',
+                              style: TextStyle(color: p.accent, fontWeight: FontWeight.w600),
+                            ),
                         ],
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: _pickScheduleDate,
-                            icon: const Icon(LucideIcons.calendar, size: 14),
-                            label: Text(
-                              _scheduledDate != null
-                                  ? DateFormat('EEE, dd MMM yyyy').format(_scheduledDate!)
-                                  : 'Select Date',
-                              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: _pickScheduleTime,
-                            icon: const Icon(LucideIcons.clock, size: 14),
-                            label: Text(
-                              _scheduledTime.format(context),
-                              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                        ),
-                      ],
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.bodySmall,
                     ),
                   ],
                 ),
               ),
+              IconButton(
+                tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+                constraints: const BoxConstraints(minWidth: AppSpacing.tap, minHeight: AppSpacing.tap),
+                icon: Icon(LucideIcons.x, size: 20, color: p.subtext),
+                onPressed: _isSubmitting ? null : () => Navigator.pop(context),
+              ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
 
-            // Call Duration Slider
-            if (_channel == 'Call') ...[
-              const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'Call Duration',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: isDark ? AppColors.darkMutedForeground : AppColors.lightMutedForeground,
-                    ),
-                  ),
-                  Text(
-                    '${_durationSeconds ~/ 60}m ${_durationSeconds % 60}s',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 12,
-                      color: AppColors.neonLime,
+  // ── Scrolling part: outcome, schedule, call details ─────────────────────────
+
+  Widget _buildBody(AppPalette p) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.xs, AppSpacing.lg, AppSpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const _SectionTitle('Select Call Outcome / نتيجة المكالمة'),
+          const SizedBox(height: AppSpacing.sm),
+          for (final (i, row) in _outcomeRows.indexed) ...[
+            if (i > 0) const SizedBox(height: 6),
+            Row(
+              children: [
+                for (final (j, key) in row.indexed) ...[
+                  if (j > 0) const SizedBox(width: 6),
+                  Expanded(
+                    child: _OutcomeTile(
+                      option: _outcomeOptions.firstWhere((o) => o.key == key),
+                      selected: key == _outcome,
+                      onTap: () => _selectOutcome(key),
                     ),
                   ),
                 ],
+              ],
+            ),
+          ],
+          if (_needsSchedule) ...[
+            const SizedBox(height: AppSpacing.lg),
+            _buildSchedule(p),
+          ],
+          const SizedBox(height: AppSpacing.lg),
+          _buildChannels(p),
+          // Below the outcomes on purpose: it arrives a moment after the sheet opens and must not move the tiles
+          // while the agent is about to tap one.
+          if (_meta != null) ...[
+            const SizedBox(height: AppSpacing.md),
+            _buildSyncedCall(p),
+          ],
+          if (_channel == 'Call') ...[
+            const SizedBox(height: AppSpacing.md),
+            _buildDuration(p),
+          ],
+          const SizedBox(height: AppSpacing.xs),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(
+              onPressed: () => setState(() => _showQuickCalc = !_showQuickCalc),
+              style: TextButton.styleFrom(
+                foregroundColor: p.info,
+                minimumSize: const Size(64, AppSpacing.tap),
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
               ),
-              Slider(
-                value: _durationSeconds.clamp(0, 600).toDouble(),
-                min: 0,
-                max: 600,
-                divisions: 60,
-                activeColor: AppColors.neonLime,
-                onChanged: (val) => setState(() {
-                  _durationTouched = true;
-                  _durationSeconds = val.toInt();
-                }),
-              ),
-            ],
-
-            // Notes & Quick Disposition Chips
-            const SizedBox(height: 8),
-            Text(
-              'Call Notes & Summary / ملاحظات المكالمة',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w800,
-                color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155),
+              icon: const Icon(LucideIcons.calculator, size: 18),
+              label: Text(
+                _showQuickCalc ? 'Hide Calc' : 'Payment Calc',
+                style: context.text.labelMedium?.copyWith(color: p.info),
               ),
             ),
-            const SizedBox(height: 6),
+          ),
+          if (_showQuickCalc) _buildInlinePaymentCalculator(p),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSchedule(AppPalette p) {
+    final text = context.text;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: _SectionTitle(
+                _outcome == 'Schedule Meeting' || _outcome == 'Site Visit'
+                    ? 'Schedule Meeting / Site Visit'
+                    : 'Schedule Next Follow-up',
+                icon: LucideIcons.calendarClock,
+              ),
+            ),
+            // Keeps its place when there is nothing to skip, so the rows below do not jump.
+            Visibility.maintain(
+              visible: _scheduledDate != null,
+              child: TextButton(
+                onPressed: () => setState(() => _scheduledDate = null),
+                style: TextButton.styleFrom(minimumSize: const Size(AppSpacing.tap, AppSpacing.tap)),
+                child: Text('Skip', style: text.labelMedium?.copyWith(color: p.subtext)),
+              ),
+            ),
+          ],
+        ),
+        Row(
+          children: [
+            for (final (i, preset) in const [('Today', 0), ('Tomorrow', 1), ('In 2 Days', 2), ('Next Week', 7)].indexed) ...[
+              if (i > 0) const SizedBox(width: 6),
+              Expanded(child: _buildDatePreset(preset.$1, preset.$2)),
+            ],
+          ],
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Expanded(
+              flex: 3,
+              child: _PickerButton(
+                icon: LucideIcons.calendar,
+                label: _scheduledDate != null ? DateFormat('EEE, dd MMM yyyy').format(_scheduledDate!) : 'Select Date',
+                onTap: _pickScheduleDate,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              flex: 2,
+              child: _PickerButton(
+                icon: LucideIcons.clock,
+                label: _scheduledTime.format(context),
+                onTap: _pickScheduleTime,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDatePreset(String label, int daysOffset) {
+    final target = DateTime.now().add(Duration(days: daysOffset));
+    return _Segment(
+      label: label,
+      selected: DateUtils.isSameDay(_scheduledDate, target),
+      onTap: () => setState(() => _scheduledDate = target),
+    );
+  }
+
+  Widget _buildChannels(AppPalette p) {
+    return Row(
+      children: [
+        for (final (i, ch) in _channels.indexed) ...[
+          if (i > 0) const SizedBox(width: 6),
+          Expanded(
+            child: _Segment(label: ch, selected: ch == _channel, onTap: () => setState(() => _channel = ch)),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildSyncedCall(AppPalette p) {
+    final m = _meta!;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(LucideIcons.checkCircle2, size: 16, color: p.success),
+        const SizedBox(width: AppSpacing.sm),
+        Expanded(
+          child: Text(
+            'Device Call Synced: ${m.callTypeLabel} (${m.detectedOutcome}) • ${m.durationSeconds}s • ${DateFormat('HH:mm:ss').format(m.timestamp.toLocal())}',
+            style: context.text.bodySmall?.copyWith(color: p.success, fontWeight: FontWeight.w600),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDuration(AppPalette p) {
+    final text = context.text;
+    return ValueListenableBuilder<int>(
+      valueListenable: _duration,
+      builder: (context, seconds, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Expanded(child: _SectionTitle('Call Duration')),
+              Text('${seconds ~/ 60}m ${seconds % 60}s', style: text.titleSmall?.copyWith(color: p.accent)),
+            ],
+          ),
+          Slider(
+            value: seconds.clamp(0, 600).toDouble(),
+            min: 0,
+            max: 600,
+            divisions: 60,
+            activeColor: p.accent,
+            inactiveColor: p.border,
+            onChanged: (val) {
+              _durationTouched = true;
+              _duration.value = val.toInt();
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Pinned part: quick notes, the note itself and Save, always within thumb reach ──
+
+  Widget _buildComposer(AppPalette p) {
+    final text = context.text;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: p.card,
+        border: Border(top: BorderSide(color: p.border)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.only(top: AppSpacing.md, bottom: AppSpacing.md),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+              child: _SectionTitle('Call Notes & Summary / ملاحظات المكالمة'),
+            ),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
               child: Row(
-                children: _quickNoteTemplates.map((tpl) {
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ActionChip(
-                      label: Text(tpl, style: const TextStyle(fontSize: 10.5)),
+                children: [
+                  for (final (i, tpl) in _quickNoteTemplates.indexed) ...[
+                    if (i > 0) const SizedBox(width: 6),
+                    ActionChip(
+                      label: Text(tpl, style: text.labelMedium?.copyWith(fontSize: 12)),
                       onPressed: () => _appendQuickNote(tpl),
-                      visualDensity: VisualDensity.compact,
+                      backgroundColor: p.muted,
+                      side: BorderSide.none,
+                      shape: const StadiumBorder(),
+                      materialTapTargetSize: MaterialTapTargetSize.padded, // 48 px to tap, slimmer to look at
                     ),
+                  ],
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+              child: TextField(
+                controller: _notesController,
+                minLines: 1,
+                maxLines: 3,
+                style: text.bodyMedium,
+                decoration: InputDecoration(
+                  hintText: _noteRequired
+                      ? tr('Write what happened (required)…', 'اكتب إيه اللي حصل (إجباري)…')
+                      : 'Write call summary, unit preferences, budget feedback…',
+                  hintStyle: text.bodyMedium?.copyWith(color: p.subtext),
+                  hintMaxLines: 1,
+                  filled: true,
+                  fillColor: p.muted,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: 14),
+                ),
+              ),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+              child: ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _notesController,
+                builder: (context, note, _) {
+                  final blocked = _noteRequired && note.text.trim().isEmpty;
+                  return ElevatedButton.icon(
+                    onPressed: (_isSubmitting || blocked) ? null : _submit,
+                    style: ElevatedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(52),
+                      textStyle: text.labelLarge,
+                    ),
+                    icon: _isSubmitting
+                        ? SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: p.subtext),
+                          )
+                        : const Icon(LucideIcons.checkCircle2, size: 18),
+                    label: Text(_isSubmitting ? 'Saving Action...' : 'Save Action'),
                   );
-                }).toList(),
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _notesController,
-              maxLines: 3,
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                hintText: _noteRequired
-                    ? tr('Write what happened (required)…', 'اكتب إيه اللي حصل (إجباري)…')
-                    : 'Write call summary, unit preferences, budget feedback…',
-                filled: true,
-                fillColor: isDark ? const Color(0xFF1C212B) : const Color(0xFFF8FAFC),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-            ),
-            const SizedBox(height: 18),
-
-            // Save Action Button
-            SizedBox(
-              height: 48,
-              child: ElevatedButton.icon(
-                onPressed: (_isSubmitting || (_noteRequired && _notesController.text.trim().isEmpty)) ? null : _submit,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.neonLime,
-                  foregroundColor: const Color(0xFF142407),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-                icon: _isSubmitting
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Color(0xFF142407),
-                        ),
-                      )
-                    : const Icon(LucideIcons.checkCircle2, size: 18),
-                label: Text(
-                  _isSubmitting ? 'Saving Action...' : 'Save Action',
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
+                },
               ),
             ),
           ],
@@ -1039,146 +972,265 @@ class _LogCallDialogState extends State<LogCallDialog> {
     );
   }
 
-  Widget _buildDatePresetChip(String label, int daysOffset, bool isDark) {
-    final target = DateTime.now().add(Duration(days: daysOffset));
-    final isSelected = _scheduledDate != null &&
-        _scheduledDate!.year == target.year &&
-        _scheduledDate!.month == target.month &&
-        _scheduledDate!.day == target.day;
+  // ── Payment calculator ──────────────────────────────────────────────────────
 
-    return InkWell(
-      onTap: () => setState(() => _scheduledDate = target),
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: isSelected
-              ? AppColors.neonLime
-              : (isDark ? const Color(0xFF141820) : Colors.white),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: isSelected
-                ? AppColors.neonLime
-                : (isDark ? const Color(0xFF282D38) : AppColors.lightBorder),
+  Widget _buildInlinePaymentCalculator(AppPalette p) {
+    final text = context.text;
+    Widget field(TextEditingController controller, String label) => TextField(
+          controller: controller,
+          keyboardType: TextInputType.number,
+          style: text.bodyMedium,
+          decoration: InputDecoration(
+            labelText: label,
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: 14),
           ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: isSelected
-                ? const Color(0xFF142407)
-                : (isDark ? Colors.white70 : Colors.black87),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildInlinePaymentCalculator(bool isDark) {
-    final total = double.tryParse(_calcPriceCtrl.text.replaceAll(',', '')) ?? 0;
-    final downPct = double.tryParse(_calcDownPctCtrl.text) ?? 10;
-    final years = double.tryParse(_calcYearsCtrl.text) ?? 8;
-
-    final downAmount = total * (downPct / 100);
-    final remaining = (total - downAmount).clamp(0.0, double.infinity);
-    final monthly = years > 0 ? remaining / (years * 12) : 0.0;
-    final quarterly = monthly * 3;
+        );
 
     return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1C212B) : const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFF38BDF8).withAlpha(80)),
-      ),
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(color: p.muted, borderRadius: BorderRadius.circular(AppRadius.md)),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Row(
-            children: [
-              Icon(LucideIcons.calculator, size: 14, color: Color(0xFF38BDF8)),
-              SizedBox(width: 6),
-              Text(
-                'Quick Payment Plan Estimate',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  color: Color(0xFF38BDF8),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
+          const _SectionTitle('Quick Payment Plan Estimate', icon: LucideIcons.calculator),
+          const SizedBox(height: AppSpacing.md),
           Row(
             children: [
-              Expanded(
-                flex: 2,
-                child: TextField(
-                  controller: _calcPriceCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Total EGP',
-                    isDense: true,
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  controller: _calcDownPctCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Down %',
-                    isDense: true,
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  controller: _calcYearsCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Years',
-                    isDense: true,
-                  ),
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
+              Expanded(flex: 4, child: field(_calcPriceCtrl, 'Total EGP')),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(flex: 3, child: field(_calcDownPctCtrl, 'Down %')),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(flex: 3, child: field(_calcYearsCtrl, 'Years')),
             ],
           ),
-          const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              _buildCalcMetric('Down Payment', CurrencyFormatter.formatCompact(downAmount)),
-              _buildCalcMetric('Monthly', CurrencyFormatter.formatCompact(monthly)),
-              _buildCalcMetric('Quarterly', CurrencyFormatter.formatCompact(quarterly)),
-            ],
+          const SizedBox(height: AppSpacing.md),
+          ListenableBuilder(
+            listenable: Listenable.merge([_calcPriceCtrl, _calcDownPctCtrl, _calcYearsCtrl]),
+            builder: (context, _) {
+              final total = double.tryParse(_calcPriceCtrl.text.replaceAll(',', '')) ?? 0;
+              final downPct = double.tryParse(_calcDownPctCtrl.text) ?? 10;
+              final years = double.tryParse(_calcYearsCtrl.text) ?? 8;
+
+              final downAmount = total * (downPct / 100);
+              final remaining = (total - downAmount).clamp(0.0, double.infinity);
+              final monthly = years > 0 ? remaining / (years * 12) : 0.0;
+              final quarterly = monthly * 3;
+
+              return Row(
+                children: [
+                  Expanded(child: _CalcMetric('Down Payment', CurrencyFormatter.formatCompact(downAmount))),
+                  Expanded(child: _CalcMetric('Monthly', CurrencyFormatter.formatCompact(monthly))),
+                  Expanded(child: _CalcMetric('Quarterly', CurrencyFormatter.formatCompact(quarterly))),
+                ],
+              );
+            },
           ),
         ],
       ),
     );
   }
+}
 
-  Widget _buildCalcMetric(String label, String value) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: const TextStyle(fontSize: 10, color: Color(0xFF94A3B8))),
-        Text(
-          value,
-          style: const TextStyle(
-            fontSize: 12.5,
-            fontWeight: FontWeight.w800,
-            color: AppColors.neonLime,
-          ),
+/// Lifts its child above the keyboard (or the system navigation bar). On its own so that the keyboard animation
+/// only moves the sheet instead of rebuilding it on every frame.
+class _KeyboardPadding extends StatelessWidget {
+  final Widget child;
+  const _KeyboardPadding({required this.child});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom + MediaQuery.paddingOf(context).bottom,
         ),
+        child: child,
+      );
+}
+
+class _SectionTitle extends StatelessWidget {
+  final String title;
+  final IconData? icon;
+  const _SectionTitle(this.title, {this.icon});
+
+  @override
+  Widget build(BuildContext context) {
+    final label = Text(
+      title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: context.text.labelMedium,
+    );
+    if (icon == null) return label;
+    return Row(
+      children: [
+        Icon(icon, size: 16, color: context.palette.subtext),
+        const SizedBox(width: 6),
+        Expanded(child: label),
       ],
     );
   }
+}
+
+/// "→ Following Up": the stage the lead gets on save, in the same colours as the stage pills elsewhere.
+class _StageBadge extends StatelessWidget {
+  final String stage;
+  const _StageBadge({required this.stage});
+
+  @override
+  Widget build(BuildContext context) {
+    final tone = AppColors.stageTone(stage, isDark: context.isDark);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(color: tone.bg, borderRadius: BorderRadius.circular(AppRadius.pill)),
+      child: Text(
+        '→ $stage',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: context.text.labelSmall?.copyWith(color: tone.text, letterSpacing: 0, fontWeight: FontWeight.w700),
+      ),
+    );
+  }
+}
+
+class _OutcomeTile extends StatelessWidget {
+  final _CallOutcomeOption option;
+  final bool selected;
+  final VoidCallback onTap;
+  const _OutcomeTile({required this.option, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final text = context.text;
+    return Semantics(
+      button: true,
+      selected: selected,
+      inMutuallyExclusiveGroup: true,
+      child: Material(
+        color: selected ? Color.alphaBlend(option.color.withAlpha(context.isDark ? 46 : 28), p.card) : p.muted,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.sm),
+          side: BorderSide(color: selected ? option.color : Colors.transparent, width: 1.5),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(
+            height: MediaQuery.textScalerOf(context).scale(48).clamp(48.0, 96.0),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(
+                children: [
+                  Icon(option.icon, size: 18, color: option.color),
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          option.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.labelMedium?.copyWith(
+                            letterSpacing: 0,
+                            fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                          ),
+                        ),
+                        Text(
+                          option.labelAr,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.labelSmall?.copyWith(letterSpacing: 0, fontWeight: FontWeight.w500),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (selected) Icon(LucideIcons.checkCircle2, size: 16, color: option.color),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One choice of an equal-width row (channel, date presets).
+class _Segment extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  const _Segment({required this.label, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Semantics(
+      button: true,
+      selected: selected,
+      inMutuallyExclusiveGroup: true,
+      child: Material(
+        color: selected ? p.accent : p.muted,
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Container(
+            height: AppSpacing.tap,
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(label, style: context.text.labelMedium?.copyWith(color: selected ? p.onAccent : p.text)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PickerButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  const _PickerButton({required this.icon, required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => OutlinedButton(
+        onPressed: onTap,
+        style: OutlinedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.sm)),
+        ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 16, color: context.palette.subtext),
+              const SizedBox(width: 6),
+              Text(label, style: context.text.labelMedium),
+            ],
+          ),
+        ),
+      );
+}
+
+class _CalcMetric extends StatelessWidget {
+  final String label;
+  final String value;
+  const _CalcMetric(this.label, this.value);
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: context.text.labelSmall?.copyWith(letterSpacing: 0)),
+          const SizedBox(height: AppSpacing.xxs),
+          Text(value, style: context.text.titleSmall?.copyWith(color: context.palette.accent)),
+        ],
+      );
 }
