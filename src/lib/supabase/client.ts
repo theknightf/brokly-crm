@@ -1,6 +1,7 @@
 import { createBrowserClient } from '@supabase/ssr';
 import type { Session } from '@supabase/supabase-js';
 import { fetchWithTimeout, resilientFetch } from '@/lib/resilientFetch';
+import { authCookieBase, newestAuthCookies, type StoredCookie } from './authCookies';
 
 const PFX = 'sb_';
 
@@ -24,7 +25,16 @@ const canUseCookies = (() => {
   };
 })();
 
-const fromCookies = () =>
+const decode = (value: string) => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value; // some other script's cookie: it must not break reading ours
+  }
+};
+
+/** Every cookie as the browser lists it. The same name can appear twice, see authCookies.ts. */
+const allCookies = (): StoredCookie[] =>
   typeof document === 'undefined'
     ? []
     : document.cookie
@@ -32,9 +42,11 @@ const fromCookies = () =>
         .filter(Boolean)
         .map((c) => {
           const [name, ...parts] = c.trim().split('=');
-          return { name: name.trim(), value: decodeURIComponent(parts.join('=')) };
+          return { name: name.trim(), value: decode(parts.join('=')) };
         })
         .filter((c) => c.name);
+
+const fromCookies = () => newestAuthCookies(allCookies()).cookies;
 
 const fromStorage = () => {
   try {
@@ -50,8 +62,9 @@ const setCookie = (name: string, value: string, options?: any) => {
   try {
     // Only force Secure on HTTPS. Plain HTTP (localhost / LAN WebView) drops
     // Secure cookies silently, breaking session persistence.
+    // Not `Partitioned`: the server writes this cookie without it, and the browser would keep two separate copies.
     const secure = typeof window !== 'undefined' && window.location.protocol === 'https:';
-    let s = `${name}=${encodeURIComponent(value)}; Path=${options?.path || '/'}; SameSite=Lax${secure ? '; Secure' : ''}${secure ? '; Partitioned' : ''}`;
+    let s = `${name}=${encodeURIComponent(value)}; Path=${options?.path || '/'}; SameSite=Lax${secure ? '; Secure' : ''}`;
     if (options?.maxAge) s += `; Max-Age=${options.maxAge}`;
     if (options?.domain) s += `; Domain=${options.domain}`;
     if (options?.expires) s += `; Expires=${new Date(options.expires).toUTCString()}`;
@@ -77,6 +90,35 @@ export const deleteCookie = (name: string) => {
     });
   });
 };
+
+/**
+ * Write a new version of the login cookies and make it the only one: remove both kinds of copy, and any piece the new
+ * version does not have, before writing. (Delete first: a browser that ignores `Partitioned` has a single copy, and
+ * deleting afterwards would remove the one just written.)
+ */
+const writeCookies = (cookies: { name: string; value: string; options?: any }[]) => {
+  const bases = new Set(cookies.map((c) => authCookieBase(c.name)).filter(Boolean));
+  const stale = allCookies()
+    .map((c) => c.name)
+    .filter((name) => bases.has(authCookieBase(name)));
+  new Set([...stale, ...cookies.map((c) => c.name)]).forEach(deleteCookie);
+  cookies.forEach(({ name, value, options }) => value && setCookie(name, value, options));
+};
+
+const COOKIE_MAX_AGE_S = 400 * 24 * 60 * 60; // same as @supabase/ssr
+
+/** Phones that already hold two copies: keep the newest one, once, before anything reads the session. */
+function removeDuplicateLogin() {
+  if (!canUseCookies()) return;
+  const { cookies, duplicated } = newestAuthCookies(allCookies());
+  if (!duplicated) return;
+  writeCookies(
+    cookies
+      .filter((c) => authCookieBase(c.name))
+      .map((c) => ({ ...c, options: { path: '/', maxAge: COOKIE_MAX_AGE_S } }))
+  );
+}
+removeDuplicateLogin();
 
 /**
  * The whole stored session, from the same place supabase-js reads it. A long session is split into
@@ -227,11 +269,9 @@ export function createClient() {
         setAll(cookiesToSet) {
           if (typeof document === 'undefined') return;
           if (canUseCookies()) {
-            cookiesToSet.forEach(({ name, value, options }) =>
-              value ? setCookie(name, value, options) : deleteCookie(name)
-            );
+            writeCookies(cookiesToSet);
           } else {
-            cookiesToSet.forEach(({ name, value, options }) => {
+            cookiesToSet.forEach(({ name, value }) => {
               try {
                 if (value) {
                   localStorage.setItem(`${PFX}${name}`, value);
@@ -241,11 +281,10 @@ export function createClient() {
               } catch {
                 // localStorage unavailable — fall back to cookie below
               }
-              // Keep the backup cookie in step: removed chunks must go too, or a stale cookie lingers and the
-              // server keeps reading an old, expired session ("Unauthorized" on every /api call).
-              if (value) setCookie(name, value, options);
-              else deleteCookie(name);
             });
+            // Keep the backup cookie in step: removed chunks must go too, or a stale cookie lingers and the
+            // server keeps reading an old, expired session ("Unauthorized" on every /api call).
+            writeCookies(cookiesToSet);
           }
         },
       },
