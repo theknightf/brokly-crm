@@ -18,6 +18,8 @@ const RETRY_WAITS_MS = [2_000, 5_000, 10_000, 20_000, 30_000];
 const FIRST_LOAD_TIMEOUT_MS = 12_000;
 
 const PUBLIC_PATHS = ['/sign-up-login', '/reset-password', '/auth'];
+/** The server removes the login cookies when it serves this address (see middleware.ts). */
+const SIGNED_OUT_URL = '/sign-up-login?signedout=1';
 const isPublicPath = (path: string) => PUBLIC_PATHS.some((p) => path.startsWith(p));
 
 /** Remove every Supabase auth artefact from the browser (session keys and cookies) and what was saved for this user. */
@@ -95,7 +97,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       setProfile(null);
       setUser(null);
       setSession(null);
-      if (typeof window !== 'undefined') window.location.replace('/sign-up-login');
+      if (typeof window !== 'undefined') window.location.replace(SIGNED_OUT_URL);
     }
   };
 
@@ -248,8 +250,24 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       /* storage blocked */
     }
     if (recent) setConnectionProblem(true);
-    else window.location.replace('/sign-up-login');
+    else window.location.replace(SIGNED_OUT_URL);
   }, [signedOut, pathname]);
+
+  // The login page while already signed in: the server did not receive the cookie, but this phone still has the login
+  // and has just written the cookie again (client.ts). Go to the app, once: if the server still says no, stay here.
+  const formLoginRef = useRef(false);
+  const signedInUserId = profile ? user?.id : null;
+  useEffect(() => {
+    if (!signedInUserId || formLoginRef.current || !pathname.startsWith('/sign-up-login')) return;
+    const key = 'brokly:home-redirect';
+    try {
+      if (Date.now() - Number(sessionStorage.getItem(key) || 0) < 60_000) return;
+      sessionStorage.setItem(key, String(Date.now()));
+    } catch {
+      return;
+    }
+    window.location.replace('/');
+  }, [signedInUserId, pathname]);
 
   const signUp = async (email: string, password: string, metadata: Record<string, any> = {}) => {
     // Self-signup can never claim a privileged role (backed by the
@@ -279,6 +297,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   };
 
   const signIn = async (email: string, password: string) => {
+    formLoginRef.current = true; // the login form opens the app itself
     try {
       const { data, error } = await getSupabase().auth.signInWithPassword({ email, password });
       if (error) {

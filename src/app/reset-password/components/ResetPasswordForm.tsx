@@ -73,7 +73,7 @@ export default function ResetPasswordForm() {
       if (error) throw error;
       toast.success('Password updated — please sign in with your new password');
       await supabase.auth.signOut();
-      router.replace('/sign-up-login');
+      router.replace('/sign-up-login?signedout=1');
     } catch (err: any) {
       setErrors({ form: err?.message || 'Failed to update password' });
     } finally {

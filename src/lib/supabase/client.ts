@@ -46,8 +46,6 @@ const allCookies = (): StoredCookie[] =>
         })
         .filter((c) => c.name);
 
-const fromCookies = () => newestAuthCookies(allCookies()).cookies;
-
 const fromStorage = () => {
   try {
     return Object.keys(localStorage)
@@ -57,6 +55,28 @@ const fromStorage = () => {
     return [];
   }
 };
+
+/**
+ * Second copy of the login, in localStorage. On some iPhones the page's own code stops seeing the login cookie while
+ * the browser still sends it to the server. With the cookie as the only copy, the app believed it was signed out, the
+ * server believed it was signed in, and the user was stuck between the two until the app was reinstalled.
+ * The `sb-` prefix matters: every sign-out clears those keys.
+ */
+const COPY = 'sb-copy:';
+
+const fromCopy = (): StoredCookie[] => {
+  try {
+    return Object.keys(localStorage)
+      .filter((k) => k.startsWith(COPY))
+      .map((k) => ({ name: k.slice(COPY.length), value: localStorage.getItem(k) || '' }));
+  } catch {
+    return [];
+  }
+};
+
+/** What supabase-js reads: the newest login among the cookies and the copy. */
+const storedCookies = () =>
+  newestAuthCookies([...(canUseCookies() ? allCookies() : fromStorage()), ...fromCopy()]);
 
 const setCookie = (name: string, value: string, options?: any) => {
   try {
@@ -105,20 +125,40 @@ const writeCookies = (cookies: { name: string; value: string; options?: any }[])
   cookies.forEach(({ name, value, options }) => value && setCookie(name, value, options));
 };
 
+/** Save to the cookies and to the copy. An empty value removes it from both. */
+const writeLogin = (cookies: { name: string; value: string; options?: any }[]) => {
+  const names = new Set(cookies.map((c) => c.name));
+  const bases = new Set(cookies.map((c) => authCookieBase(c.name)).filter(Boolean));
+  try {
+    for (const prefix of [COPY, PFX]) {
+      Object.keys(localStorage)
+        .filter((k) => k.startsWith(prefix))
+        .map((k) => k.slice(prefix.length))
+        .filter((name) => names.has(name) || bases.has(authCookieBase(name)))
+        .forEach((name) => localStorage.removeItem(prefix + name));
+    }
+    cookies.forEach(({ name, value }) => value && localStorage.setItem(COPY + name, value));
+  } catch {
+    /* storage full or blocked: the cookies are still written below */
+  }
+  // Removed chunks must go too, or the server keeps reading an old, expired session ("Unauthorized" on /api calls).
+  writeCookies(cookies);
+};
+
 const COOKIE_MAX_AGE_S = 400 * 24 * 60 * 60; // same as @supabase/ssr
 
-/** Phones that already hold two copies: keep the newest one, once, before anything reads the session. */
-function removeDuplicateLogin() {
-  if (!canUseCookies()) return;
-  const { cookies, duplicated } = newestAuthCookies(allCookies());
-  if (!duplicated) return;
-  writeCookies(
-    cookies
-      .filter((c) => authCookieBase(c.name))
-      .map((c) => ({ ...c, options: { path: '/', maxAge: COOKIE_MAX_AGE_S } }))
-  );
+/** On launch, before anything reads the session: leave exactly one login, the newest, in both places. */
+function repairLogin() {
+  if (typeof document === 'undefined') return;
+  const isAuth = (c: StoredCookie) => authCookieBase(c.name) !== null;
+  const login = storedCookies().filter(isAuth);
+  if (!login.length) return;
+  const same = (found: StoredCookie[]) =>
+    found.length === login.length && login.every((c) => found.some((f) => f.name === c.name && f.value === c.value));
+  if (same(allCookies().filter(isAuth)) && same(fromCopy().filter(isAuth))) return;
+  writeLogin(login.map((c) => ({ ...c, options: { path: '/', maxAge: COOKIE_MAX_AGE_S } })));
 }
-removeDuplicateLogin();
+repairLogin();
 
 /**
  * The whole stored session, from the same place supabase-js reads it. A long session is split into
@@ -126,7 +166,7 @@ removeDuplicateLogin();
  * Only printable ASCII can go in a header; anything else is skipped rather than throwing inside fetch.
  */
 const getToken = (): string | null => {
-  const auth = (canUseCookies() ? fromCookies() : fromStorage()).filter((c) => /-auth-token(\.\d+)?$/.test(c.name));
+  const auth = storedCookies().filter((c) => authCookieBase(c.name) !== null);
   if (!auth.length) return null;
   const whole = auth.find((c) => /-auth-token$/.test(c.name));
   const value = whole
@@ -265,27 +305,10 @@ export function createClient() {
     {
       global: { fetch: signedInFetch },
       cookies: {
-        getAll: () => (canUseCookies() ? fromCookies() : fromStorage()),
+        getAll: storedCookies,
         setAll(cookiesToSet) {
           if (typeof document === 'undefined') return;
-          if (canUseCookies()) {
-            writeCookies(cookiesToSet);
-          } else {
-            cookiesToSet.forEach(({ name, value }) => {
-              try {
-                if (value) {
-                  localStorage.setItem(`${PFX}${name}`, value);
-                } else {
-                  localStorage.removeItem(`${PFX}${name}`);
-                }
-              } catch {
-                // localStorage unavailable — fall back to cookie below
-              }
-            });
-            // Keep the backup cookie in step: removed chunks must go too, or a stale cookie lingers and the
-            // server keeps reading an old, expired session ("Unauthorized" on every /api call).
-            writeCookies(cookiesToSet);
-          }
+          writeLogin(cookiesToSet);
         },
       },
     }

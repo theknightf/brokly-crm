@@ -22,9 +22,35 @@ function noStore(response: NextResponse): NextResponse {
   return response;
 }
 
+/**
+ * The app opens /sign-up-login?signedout=1 when it has no login left. The server removes the login cookies itself: the
+ * page cannot delete a cookie it cannot see, and with that cookie still arriving here the user was sent straight back
+ * to the app, which had no login, and so on.
+ */
+function signedOutPage(request: NextRequest): NextResponse {
+  const names = request.cookies
+    .getAll()
+    .map((c) => c.name)
+    .filter((n) => n.startsWith('sb-') && n.includes('auth-token'));
+  names.forEach((name) => request.cookies.delete(name));
+  const response = noStore(NextResponse.next({ request }));
+  const scopes = ['SameSite=Lax', 'SameSite=None; Partitioned', `SameSite=Lax; Domain=${request.nextUrl.hostname}`];
+  for (const name of new Set(names)) {
+    for (const scope of scopes) {
+      response.headers.append('Set-Cookie', `${name}=; Path=/; Max-Age=0; Secure; ${scope}`);
+    }
+  }
+  return response;
+}
+
 const PUBLIC_PATHS = ['/sign-up-login', '/auth/callback'];
 
 export async function middleware(request: NextRequest) {
+  const { pathname, searchParams } = request.nextUrl;
+  // Not from another site: a link elsewhere must not be able to sign people out.
+  const fromOtherSite = request.headers.get('sec-fetch-site') === 'cross-site';
+  if (pathname === '/sign-up-login' && searchParams.has('signedout') && !fromOtherSite) return signedOutPage(request);
+
   injectTokenFromHeader(request);
   const supabaseResponse = NextResponse.next({ request });
 

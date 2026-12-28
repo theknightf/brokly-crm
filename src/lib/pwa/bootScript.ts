@@ -235,7 +235,7 @@ const SOURCE = String.raw`(function () {
         });
       });
     } catch (e) {}
-    location.replace('/sign-up-login');
+    location.replace('/sign-up-login?signedout=1');
   }
 
   function fetchLiveBuild() {

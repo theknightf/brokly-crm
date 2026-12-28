@@ -31,12 +31,9 @@ function candidates(cookies: StoredCookie[], base: string): StoredCookie[][] {
 
 /**
  * The same cookies with one login copy left: the readable session that expires last. Mixed-up pieces do not decode, so
- * they are never picked. `duplicated` is true when anything had to be dropped.
+ * they are never picked.
  */
-export function newestAuthCookies(cookies: StoredCookie[]): {
-  cookies: StoredCookie[];
-  duplicated: boolean;
-} {
+export function newestAuthCookies(cookies: StoredCookie[]): StoredCookie[] {
   const bases = new Set(
     cookies.map((c) => authCookieBase(c.name)).filter((b): b is string => b !== null)
   );
@@ -59,5 +56,5 @@ export function newestAuthCookies(cookies: StoredCookie[]): {
     }
     if (best) result = [...result.filter((c) => authCookieBase(c.name) !== base), ...best];
   }
-  return { cookies: result, duplicated: result !== cookies };
+  return result;
 }
