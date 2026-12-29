@@ -1,5 +1,6 @@
 'use client';
 import React, { useState } from 'react';
+import { startupReport } from '@/lib/pwa/startup';
 import { brokly } from '@/lib/pwa/broklyRuntime';
 
 /**
@@ -7,6 +8,7 @@ import { brokly } from '@/lib/pwa/broklyRuntime';
  * the app keeps retrying by itself and this screen disappears as soon as it works. Inline styles, no contexts.
  */
 export function ConnectionProblem({ onRetry }: { onRetry: () => Promise<unknown> }) {
+  const [report, setReport] = useState('');
   const [busy, setBusy] = useState(false);
   const [sure, setSure] = useState(false);
   const button: React.CSSProperties = {
@@ -35,15 +37,19 @@ export function ConnectionProblem({ onRetry }: { onRetry: () => Promise<unknown>
       <div style={{ maxWidth: 360, display: 'flex', flexDirection: 'column', gap: 12 }}>
         <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>مش قادرين نوصل لبياناتك</h1>
         <p style={{ margin: '0 0 8px', fontSize: 14, lineHeight: 1.8, color: '#a1a6b3' }}>
-          الاتصال ضعيف أو اتقطع. إنت لسه مسجّل دخول، وبنحاول تاني لوحدنا.
+          تحميل بياناتك ما اكتملش. جرّب تاني، ولو المشكلة استمرت ابعت تفاصيل التشخيص للدعم.
         </p>
         <button
           type="button"
           disabled={busy}
           onClick={async () => {
             setBusy(true);
-            await onRetry();
-            setBusy(false);
+            try {
+              await onRetry();
+            } finally {
+              setBusy(false);
+              setReport('');
+            }
           }}
           style={{
             ...button,
@@ -56,6 +62,24 @@ export function ConnectionProblem({ onRetry }: { onRetry: () => Promise<unknown>
         >
           {busy ? 'بنحاول…' : 'إعادة المحاولة'}
         </button>
+        <button
+          type="button"
+          style={{ ...button, color: 'inherit', background: 'transparent', border: 0 }}
+          onClick={() => setReport(report ? '' : startupReport())}
+        >
+          {report ? 'إخفاء التشخيص' : 'تفاصيل التشخيص'}
+        </button>
+        {report && (
+          <textarea
+            dir="ltr"
+            readOnly
+            rows={9}
+            value={report}
+            onFocus={(e) => e.target.select()}
+            aria-label="تفاصيل التشخيص"
+            style={{ color: 'white', background: '#191c24', fontSize: 16 }}
+          />
+        )}
         <button
           type="button"
           onClick={() => (sure ? brokly()?.signOut() : setSure(true))}

@@ -14,7 +14,7 @@ const SOURCE = String.raw`(function () {
   if (window.__brokly) return;
   var BUILD = '__BUILD__';
   var PROD = __PROD__;
-  var OFFLINE_CACHE = 'brokly-offline-v2';
+  var OFFLINE_CACHE = 'brokly-offline-v3';
   var WINDOW_MS = 10 * 60 * 1000;
   var MAX_AUTO_RELOADS = 4;
   var HYDRATION_MS = 12000;
@@ -121,7 +121,7 @@ const SOURCE = String.raw`(function () {
   function clearCaches() {
     if (!('caches' in window)) return Promise.resolve();
     return caches.keys().then(function (keys) {
-      return Promise.all(keys.filter(function (k) { return k !== OFFLINE_CACHE; }).map(function (k) { return caches.delete(k); }));
+      return Promise.all(keys.filter(function (k) { return k !== OFFLINE_CACHE && /^brokly-(offline-v[0-9]+|.+-(shell|static|runtime))$/.test(k); }).map(function (k) { return caches.delete(k); }));
     });
   }
   // Updated, never unregistered: unregistering can drop the push subscription.

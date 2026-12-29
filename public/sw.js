@@ -6,7 +6,7 @@
  * Always served from /sw.js with no-store. It must not contain a build id: it only needs to change when its own code does.
  * Phones that still have an older registration (/sw.js?v=<old build>) fetch this same file and are repaired by `activate`.
  */
-const OFFLINE_CACHE = 'brokly-offline-v2';
+const OFFLINE_CACHE = 'brokly-offline-v3';
 const OFFLINE_URL = '/offline.html';
 const OFFLINE_MARK = 'brokly-offline-page';
 const NAV_TIMEOUT_MS = 25000;
@@ -39,7 +39,10 @@ async function offlinePage() {
   try {
     const cache = await caches.open(OFFLINE_CACHE);
     const hit = await cache.match(OFFLINE_URL);
-    if (hit) return hit;
+    if (hit?.ok) {
+      const html = await hit.text();
+      if (html.includes(OFFLINE_MARK)) return htmlResponse(html);
+    }
   } catch {
     /* storage unavailable: use the built-in page */
   }
@@ -84,7 +87,7 @@ self.addEventListener('activate', (event) => {
     (async () => {
       let oldCaches = [];
       try {
-        oldCaches = (await caches.keys()).filter((key) => key !== OFFLINE_CACHE);
+        oldCaches = (await caches.keys()).filter((key) => key !== OFFLINE_CACHE && /^brokly-(offline-v[0-9]+|.+-(shell|static|runtime))$/.test(key));
         await Promise.all(oldCaches.map((key) => caches.delete(key)));
       } catch {
         /* storage unavailable */
@@ -92,12 +95,13 @@ self.addEventListener('activate', (event) => {
       await self.clients.claim();
       // Runs once per phone: the next activation finds no old caches. Deliberately not awaited, because a reload has to
       // wait for this activation to finish.
-      if (oldCaches.length) void reloadOldPages();
+      if (oldCaches.some((key) => !key.startsWith('brokly-offline-'))) void reloadOldPages();
     })()
   );
 });
 
 self.addEventListener('message', (event) => {
+  if (event.data === 'BROKLY_VERSION') event.ports[0]?.postMessage(OFFLINE_CACHE);
   if (event.data === 'SKIP_WAITING') self.skipWaiting();
 });
 

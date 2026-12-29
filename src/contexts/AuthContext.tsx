@@ -8,12 +8,13 @@ import { clearLastRoutes } from '@/lib/lastRoute';
 import { normalizeAuthError } from '@/lib/authErrors';
 import { setWhatsAppSenderName } from '@/lib/whatsapp';
 
+import { deadline, profileFailure, readWorkerVersion, record, retryDelay } from '@/lib/pwa/startup';
+
 const AuthContext = createContext<any>({});
 
-const sleep = (ms: number) => new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), ms));
+const sleep = (ms: number) =>
+  new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), ms));
 
-/** Waits between automatic retries when the session or the profile could not be loaded. */
-const RETRY_WAITS_MS = [2_000, 5_000, 10_000, 20_000, 30_000];
 /** Longest time the first screen may show a skeleton before the Retry screen replaces it. */
 const FIRST_LOAD_TIMEOUT_MS = 12_000;
 
@@ -26,8 +27,9 @@ const isPublicPath = (path: string) => PUBLIC_PATHS.some((p) => path.startsWith(
 function clearAuthStorage() {
   if (typeof window === 'undefined') return;
   clearLastRoutes();
-  for (const store of [window.localStorage, window.sessionStorage]) {
+  for (const name of ['localStorage', 'sessionStorage'] as const) {
     try {
+      const store = window[name];
       Object.keys(store)
         .filter((k) => k.startsWith('sb-') || k.startsWith('sb_') || k === 'brokly_session_id')
         .forEach((k) => store.removeItem(k));
@@ -66,9 +68,14 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const router = useRouter();
   const pathname = usePathname() || '/';
   const profileRequestRef = useRef<{ userId: string; promise: Promise<boolean> } | null>(null);
+  const failure = useRef('network');
+  const loadingRequest = useRef<Promise<boolean> | null>(null);
   const profileRef = useRef<any>(null);
   profileRef.current = profile;
-  const retryRef = useRef<{ timer: ReturnType<typeof setTimeout> | null; count: number }>({ timer: null, count: 0 });
+  const retryRef = useRef<{ timer: ReturnType<typeof setTimeout> | null; count: number }>({
+    timer: null,
+    count: 0,
+  });
   const userRef = useRef<any>(null);
   userRef.current = user;
 
@@ -80,11 +87,15 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const hardSignOut = async (closeActivitySession = true) => {
     try {
       if (closeActivitySession) {
-        const sid = typeof window !== 'undefined' ? localStorage.getItem('brokly_session_id') : null;
+        const sid =
+          typeof window !== 'undefined' ? localStorage.getItem('brokly_session_id') : null;
         const uid = userRef.current?.id;
         if (sid && uid) {
           await Promise.race([
-            fetch(`/api/auth/session?session_id=${sid}&user_id=${uid}`, { method: 'DELETE', keepalive: true }).catch(() => {}),
+            fetch(`/api/auth/session?session_id=${sid}&user_id=${uid}`, {
+              method: 'DELETE',
+              keepalive: true,
+            }).catch(() => {}),
             sleep(1000),
           ]);
         }
@@ -106,10 +117,31 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     // The first load and onAuthStateChange() both ask on mount; share one request per user.
     if (profileRequestRef.current?.userId === userId) return profileRequestRef.current.promise;
 
-    const promise = (async () => {
+    const start = Date.now();
+    const endpoint = '/rest/v1/user_profiles';
+    const promise = Promise.resolve().then(async () => {
       try {
-        const { data, error } = await getSupabase().from('user_profiles').select('*').eq('id', userId).single();
-        if (error || !data) return false;
+        const result = await deadline(
+          (signal) =>
+            getSupabase()
+              .from('user_profiles')
+              .select('*')
+              .eq('id', userId)
+              .abortSignal(signal)
+              .single()
+              .retry(false)
+              .setHeader('x-brokly-startup', '1'),
+          FIRST_LOAD_TIMEOUT_MS
+        );
+        if (userRef.current?.id !== userId || profileRequestRef.current?.promise !== promise)
+          return false;
+        if (!result || result.error || result.data?.id !== userId) {
+          failure.current = result ? profileFailure(result.status) : 'timeout';
+          record(endpoint, failure.current, start, result?.status, retryRef.current.count);
+          return false;
+        }
+        const { data } = result;
+        record(endpoint, 'ready', start, result.status, retryRef.current.count);
         // Deactivated accounts are signed out immediately so deactivation takes
         // effect on the very next profile fetch (mount, login, or session change).
         if (data.is_active === false) {
@@ -119,11 +151,13 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         setProfile(data);
         return true;
       } catch {
+        failure.current = 'network';
+        record(endpoint, 'network', start, 0, retryRef.current.count);
         return false;
       } finally {
-        if (profileRequestRef.current?.userId === userId) profileRequestRef.current = null;
+        if (profileRequestRef.current?.promise === promise) profileRequestRef.current = null;
       }
-    })();
+    });
 
     profileRequestRef.current = { userId, promise };
     return promise;
@@ -131,7 +165,13 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
   const setSignedInUser = (next: any) => {
     // A different account must never see the previous one's role or name.
-    if (userRef.current && userRef.current.id !== next?.id) setProfile(null);
+    if (userRef.current && userRef.current.id !== next?.id) {
+      loadingRequest.current = null;
+      profileRequestRef.current = null;
+      if (retryRef.current.timer) clearTimeout(retryRef.current.timer);
+      retryRef.current.timer = null;
+      setProfile(null);
+    }
     userRef.current = next;
     setUser(next);
   };
@@ -140,11 +180,27 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
    * Check the session and (re)load the profile. Used on launch, on return to the app, when the network is back and by the
    * Retry button. A network failure keeps the user signed in and is retried by itself.
    */
-  const loadSession = async (): Promise<boolean> => {
+  const loadSession = (automatic = false): Promise<boolean> => {
+    if (loadingRequest.current) return loadingRequest.current;
+    if (!automatic) retryRef.current.count = 0;
+    const request = runSession().finally(() => {
+      if (loadingRequest.current === request) loadingRequest.current = null;
+    });
+    loadingRequest.current = request;
+    return request;
+  };
+
+  const runSession = async (): Promise<boolean> => {
     if (retryRef.current.timer) clearTimeout(retryRef.current.timer);
     retryRef.current.timer = null;
 
+    const previous = userRef.current;
     const check = await checkSession();
+    if (previous !== userRef.current && check.session?.user.id !== userRef.current?.id) {
+      if (!previous && userRef.current) setTimeout(() => void loadSession(), 0);
+      return false;
+    }
+    failure.current = 'network';
     let ok = false;
     if (check.status === 'signed-out') {
       setSession(null);
@@ -155,6 +211,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       setSession(check.session);
       if (userRef.current?.id !== check.session.user.id) setSignedInUser(check.session.user);
       ok = await fetchProfile(check.session.user.id);
+      if (userRef.current?.id !== check.session.user.id) return false;
       if (ok) flushDataRefresh();
     }
 
@@ -164,19 +221,24 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       setLoading(false);
     } else {
       setConnectionProblem(true);
-      const wait = RETRY_WAITS_MS[Math.min(retryRef.current.count, RETRY_WAITS_MS.length - 1)];
-      retryRef.current.count += 1;
-      if (retryRef.current.timer) clearTimeout(retryRef.current.timer);
-      retryRef.current.timer = setTimeout(() => void loadSession(), wait);
+      const wait = retryDelay(failure.current, retryRef.current.count);
+      if (wait !== null) {
+        retryRef.current.count += 1;
+        retryRef.current.timer = setTimeout(() => void loadSession(true), wait);
+      }
     }
     return ok;
   };
 
   useEffect(() => {
     let mounted = true;
+    readWorkerVersion();
     // Never let the UI wait forever for the first session. The load itself carries on behind the Retry screen.
     const guard = setTimeout(() => {
-      if (mounted && !profileRef.current) setConnectionProblem(true);
+      if (mounted && !profileRef.current) {
+        record('startup', 'startup still pending', Date.now() - FIRST_LOAD_TIMEOUT_MS);
+        setConnectionProblem(true);
+      }
     }, FIRST_LOAD_TIMEOUT_MS);
     void loadSession().finally(() => clearTimeout(guard));
 
@@ -190,6 +252,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         // Only SIGNED_OUT means signed out. INITIAL_SESSION is also empty when the token could not be renewed
         // because of the network; loadSession() handles that case.
         if (event !== 'SIGNED_OUT') return;
+        setConnectionProblem(false);
         setSession(null);
         setSignedInUser(null);
         setProfile(null);
@@ -213,10 +276,14 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     // Back in the app, or back online: renew the session if needed and re-read the profile (a name, role or
     // deactivation may have changed). Several of these events fire together, so they are throttled.
     let last = 0;
-    const recheck = () => {
-      if (document.visibilityState !== 'visible' || Date.now() - last < 3000) return;
+    const recheck = (event: Event) => {
+      if (
+        document.visibilityState !== 'visible' ||
+        (event.type !== 'online' && Date.now() - last < 3000)
+      )
+        return;
       last = Date.now();
-      if (userRef.current?.id || retryRef.current.timer) void loadSession();
+      void loadSession();
     };
     document.addEventListener('visibilitychange', recheck);
     window.addEventListener('pageshow', recheck);
@@ -249,8 +316,10 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     } catch {
       /* storage blocked */
     }
-    if (recent) setConnectionProblem(true);
-    else window.location.replace(SIGNED_OUT_URL);
+    if (recent) {
+      record('redirect', 'repeated login redirect');
+      setConnectionProblem(true);
+    } else window.location.replace(SIGNED_OUT_URL);
   }, [signedOut, pathname]);
 
   // The login page while already signed in: the server did not receive the cookie, but this phone still has the login
@@ -273,9 +342,14 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     // Self-signup can never claim a privileged role (backed by the
     // handle_new_user trigger which also downgrades unknown/privileged roles).
     const requestedRole = String(metadata?.role || 'agent');
-    const safeRole = ['agent', 'broker', 'branch_manager', 'team_leader', 'senior_agent', 'telecaller'].includes(
-      requestedRole
-    )
+    const safeRole = [
+      'agent',
+      'broker',
+      'branch_manager',
+      'team_leader',
+      'senior_agent',
+      'telecaller',
+    ].includes(requestedRole)
       ? requestedRole
       : 'agent';
     const { data, error } = await getSupabase().auth.signUp({
@@ -324,7 +398,12 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       return data;
     } catch (err: any) {
       // Already normalized above — propagate the user-safe message as-is.
-      if (err instanceof Error && /^(Invalid email|Unable to connect|Please confirm|Too many|Password does not|Sign in failed|Authentication is not configured)/.test(err.message)) {
+      if (
+        err instanceof Error &&
+        /^(Invalid email|Unable to connect|Please confirm|Too many|Password does not|Sign in failed|Authentication is not configured)/.test(
+          err.message
+        )
+      ) {
         throw err;
       }
       throw new Error(normalizeAuthError(err));
@@ -348,7 +427,6 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     } catch {
       /* the profile re-read below is what matters */
     }
-    profileRequestRef.current = null;
     await fetchProfile(uid);
     router.refresh();
     return true;

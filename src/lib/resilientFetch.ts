@@ -9,6 +9,8 @@
  *    answer was lost, so giving up early is safe;
  *  - other auth calls: 20 s. Storage uploads and realtime: untouched.
  */
+import { deadline, record } from './pwa/startup';
+
 const READ_TIMEOUT_MS = 12_000;
 const WRITE_TIMEOUT_MS = 45_000;
 const REFRESH_TIMEOUT_MS = 10_000;
@@ -63,10 +65,35 @@ export async function resilientFetch(
   if (url.includes('/auth/v1/')) {
     if (!url.includes('grant_type=refresh_token'))
       return fetchWithTimeout(input, init, AUTH_TIMEOUT_MS);
-    const res = await fetchWithTimeout(input, init, REFRESH_TIMEOUT_MS);
+    const start = Date.now();
+    // auth-js consumes JSON after fetch resolves. A stalled body must not hold
+    // its session lock forever, and a proxy's HTML must not revoke the login.
+    const res = await deadline(async (signal) => {
+      const response = await fetch(input, { ...init, cache: 'no-store', signal });
+      const body = await response.text();
+      let parsed;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        /* classified below */
+      }
+      if (!parsed || (response.ok && (!parsed.access_token || !parsed.refresh_token))) {
+        record('/auth/v1/token', 'invalid response', start, response.status);
+        throw new TypeError('Invalid refresh response');
+      }
+      return new Response(body, { status: response.status, headers: response.headers });
+    }, REFRESH_TIMEOUT_MS).catch((error) => {
+      if (error?.message !== 'Invalid refresh response') record('/auth/v1/token', 'network', start);
+      throw error;
+    });
+    if (!res) {
+      record('/auth/v1/token', 'timeout', start);
+      throw new TypeError('Refresh timeout');
+    }
+    record('/auth/v1/token', res.ok ? 'received' : 'refresh failed', start, res.status);
     // "Too many requests" / "server busy" is not "your session is invalid", but auth-js would delete the session for it.
     // Reported as a network error it is retried and the user stays signed in.
-    if (res.status === 409 || res.status === 429 || res.status >= 500) {
+    if (res.status === 408 || res.status === 409 || res.status === 429 || res.status >= 500) {
       throw new TypeError(`Auth server is busy (${res.status})`);
     }
     return res;

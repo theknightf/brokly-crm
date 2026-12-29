@@ -3,27 +3,22 @@ import type { Session } from '@supabase/supabase-js';
 import { fetchWithTimeout, resilientFetch } from '@/lib/resilientFetch';
 import { authCookieBase, newestAuthCookies, type StoredCookie } from './authCookies';
 
+import { deadline, record } from '../pwa/startup';
+
 const PFX = 'sb_';
 
-const canUseCookies = (() => {
-  let cache: boolean | null = null;
-  return () => {
-    if (typeof document === 'undefined') return false;
-    if (cache !== null) return cache;
-    const k = '__sb_test__';
-    try {
-      document.cookie = `${k}=1; Path=/; SameSite=None; Secure; Partitioned`;
-      cache = document.cookie.includes(k);
-      document.cookie = `${k}=; Path=/; Max-Age=0; SameSite=None; Secure`;
-    } catch {
-      // Cookie access can throw on non-secure contexts or when third-party
-      // cookies are blocked (preview iframes, webviews, Safari ITP). Never
-      // crash the app at module load — fall back to storage.
-      cache = false;
-    }
-    return cache;
-  };
-})();
+let cookieBlocked = false;
+function allCookies() {
+  try {
+    const cookies = readCookies();
+    cookieBlocked = false;
+    return cookies;
+  } catch {
+    cookieBlocked = true;
+    record('storage', 'cookies unavailable');
+    return [];
+  }
+}
 
 const decode = (value: string) => {
   try {
@@ -34,7 +29,7 @@ const decode = (value: string) => {
 };
 
 /** Every cookie as the browser lists it. The same name can appear twice, see authCookies.ts. */
-const allCookies = (): StoredCookie[] =>
+const readCookies = (): StoredCookie[] =>
   typeof document === 'undefined'
     ? []
     : document.cookie
@@ -75,8 +70,7 @@ const fromCopy = (): StoredCookie[] => {
 };
 
 /** What supabase-js reads: the newest login among the cookies and the copy. */
-const storedCookies = () =>
-  newestAuthCookies([...(canUseCookies() ? allCookies() : fromStorage()), ...fromCopy()]);
+const storedCookies = () => newestAuthCookies([...allCookies(), ...fromStorage(), ...fromCopy()]);
 
 const setCookie = (name: string, value: string, options?: any) => {
   try {
@@ -142,7 +136,11 @@ const writeLogin = (cookies: { name: string; value: string; options?: any }[]) =
     /* storage full or blocked: the cookies are still written below */
   }
   // Removed chunks must go too, or the server keeps reading an old, expired session ("Unauthorized" on /api calls).
-  writeCookies(cookies);
+  try {
+    writeCookies(cookies);
+  } catch {
+    record('storage', 'cookie write failed');
+  }
 };
 
 const COOKIE_MAX_AGE_S = 400 * 24 * 60 * 60; // same as @supabase/ssr
@@ -154,9 +152,24 @@ function repairLogin() {
   const login = storedCookies().filter(isAuth);
   if (!login.length) return;
   const same = (found: StoredCookie[]) =>
-    found.length === login.length && login.every((c) => found.some((f) => f.name === c.name && f.value === c.value));
-  if (same(allCookies().filter(isAuth)) && same(fromCopy().filter(isAuth))) return;
-  writeLogin(login.map((c) => ({ ...c, options: { path: '/', maxAge: COOKIE_MAX_AGE_S } })));
+    found.length === login.length &&
+    login.every((c) => found.some((f) => f.name === c.name && f.value === c.value));
+  // Repair only the missing side. Never erase a good backup to rewrite it.
+  const current = same(allCookies().filter(isAuth));
+  if (!same(fromCopy().filter(isAuth))) {
+    try {
+      login.forEach(({ name, value }) => localStorage.setItem(COPY + name, value));
+    } catch {
+      record('storage', 'backup unavailable');
+    }
+  }
+  if (!current) {
+    try {
+      writeCookies(login.map((c) => ({ ...c, options: { path: '/', maxAge: COOKIE_MAX_AGE_S } })));
+    } catch {
+      record('storage', 'cookie repair failed');
+    }
+  }
 }
 repairLogin();
 
@@ -214,22 +227,39 @@ const SESSION_TIMEOUT_MS = 15_000;
  * The one way to ask "is this user signed in?". `getSession()` alone answers `session: null` both when the user is
  * signed out and when the token could not be renewed because the phone had no signal for a second.
  */
-export async function checkSession(): Promise<SessionCheck> {
-  const auth = createClient().auth;
-  // auth-js answers from a cached failure for 60 s after a failed renewal. We only get here when something changed
-  // (launch, back online, app reopened, Retry), so ask the server again. Private field: harmless if it is ever renamed.
-  (auth as unknown as { lastRefreshFailure?: unknown }).lastRefreshFailure = null;
+let checking: Promise<SessionCheck> | null = null;
+export function checkSession(): Promise<SessionCheck> {
+  if (!checking)
+    checking = readSession().finally(() => {
+      checking = null;
+    });
+  return checking;
+}
+
+async function readSession(): Promise<SessionCheck> {
+  const start = Date.now();
   try {
-    const result = await Promise.race([
-      auth.getSession(),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), SESSION_TIMEOUT_MS)),
-    ]);
-    if (result?.data.session) return { status: 'ok', session: result.data.session };
+    const auth = createClient().auth;
+    (auth as unknown as { lastRefreshFailure?: unknown }).lastRefreshFailure = null;
+    const result = await deadline(() => auth.getSession(), SESSION_TIMEOUT_MS);
+    if (result?.data.session) {
+      record('session', 'ready', start);
+      return { status: 'ok', session: result.data.session };
+    }
+    if (
+      result &&
+      !getToken() &&
+      !cookieBlocked &&
+      (!result.error || [400, 401, 403].includes(result.error.status || 0))
+    ) {
+      record('session', 'signed out', start);
+      return { status: 'signed-out', session: null };
+    }
+    record('session', result ? 'unavailable' : 'timeout', start, result?.error?.status);
   } catch {
-    /* decided below by what is still stored */
+    record('session', 'initialization failed', start);
   }
-  // auth-js deletes the stored session when the server really rejected it.
-  return { status: getToken() ? 'network' : 'signed-out', session: null };
+  return { status: 'network', session: null };
 }
 
 const READ_TIMEOUT_MS = 30_000;
@@ -253,7 +283,9 @@ if (typeof window !== 'undefined' && !(window as any).__sb_patched__) {
   const orig = window.fetch.bind(window);
   const withToken = (init?: RequestInit) => {
     const token = getToken();
-    return token ? { ...(init || {}), headers: { ...(init?.headers || {}), 'x-sb-token': token } } : init;
+    return token
+      ? { ...(init || {}), headers: { ...(init?.headers || {}), 'x-sb-token': token } }
+      : init;
   };
   window.fetch = async (input, init) => {
     const url =
@@ -262,7 +294,7 @@ if (typeof window !== 'undefined' && !(window as any).__sb_patched__) {
         : input instanceof URL
           ? input.href
           : (input as Request).url;
-    const sameOrigin = url.startsWith('/') || url.startsWith(window.location.origin);
+    const sameOrigin = new URL(url, window.location.href).origin === window.location.origin;
     if (!sameOrigin) return orig(input, init);
     const limit = input instanceof Request ? null : timeoutFor(url, init);
     const send = () =>
@@ -293,7 +325,17 @@ const signedInFetch: typeof fetch = (input, init) => {
   if (url.includes('/rest/v1/') && getToken()) {
     const auth = new Headers(init?.headers).get('Authorization');
     if (auth === `Bearer ${SUPABASE_ANON_KEY}`) {
-      return Promise.reject(new TypeError('Connection problem: the session could not be renewed yet'));
+      return Promise.reject(
+        new TypeError('Connection problem: the session could not be renewed yet')
+      );
+    }
+  }
+  // Only the startup reader owns its retries. Never send the marker to Supabase.
+  if (url.includes('/rest/v1/user_profiles')) {
+    const headers = new Headers(init?.headers);
+    if (headers.has('x-brokly-startup')) {
+      headers.delete('x-brokly-startup');
+      return fetch(input, { ...init, headers, cache: 'no-store' });
     }
   }
   return resilientFetch(input, init);
@@ -301,18 +343,16 @@ const signedInFetch: typeof fetch = (input, init) => {
 
 /** The browser client. @supabase/ssr keeps a single instance per page, so every call returns the same one. */
 export function createClient() {
-  const client = createBrowserClient(SUPABASE_URL, SUPABASE_ANON_KEY,
-    {
-      global: { fetch: signedInFetch },
-      cookies: {
-        getAll: storedCookies,
-        setAll(cookiesToSet) {
-          if (typeof document === 'undefined') return;
-          writeLogin(cookiesToSet);
-        },
+  const client = createBrowserClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    global: { fetch: signedInFetch },
+    cookies: {
+      getAll: storedCookies,
+      setAll(cookiesToSet) {
+        if (typeof document === 'undefined') return;
+        writeLogin(cookiesToSet);
       },
-    }
-  );
+    },
+  });
   pauseRealtimeInBackground(client);
   return client;
 }
