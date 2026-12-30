@@ -196,6 +196,7 @@ export interface LeadProfileDrawerProps {
   onClose: () => void;
   onStatusChange: (id: string, status: LeadStatus) => void;
   onCall?: (lead: Lead) => void;
+  onDialNumber?: (id:string,phone:string,secondary?:boolean)=>void;
   onLogCall?: (lead: Lead) => void;
   onEdit?: (lead: Lead) => void;
   onSiteVisit?: (lead: Lead) => void;
@@ -218,6 +219,7 @@ export default function LeadProfileDrawer({
   onClose,
   onStatusChange,
   onCall,
+  onDialNumber,
   onLogCall,
   onEdit,
   onSiteVisit,
@@ -523,7 +525,7 @@ export default function LeadProfileDrawer({
                   <div className="min-w-0">
                     <p className="text-[11px] text-muted-foreground">Phone</p>
                     {viewLead.phone ? (
-                      <a href={`tel:${viewLead.phone.replace(/[^\d+]/g, '')}`} dir="ltr" className="block truncate text-sm font-semibold text-primary">
+                      <a onClick={onDialNumber ? (e)=>{e.preventDefault();onDialNumber(viewLead.id,viewLead.phone)} : undefined} href={`tel:${viewLead.phone.replace(/[^\d+]/g, '')}`} dir="ltr" className="block truncate text-sm font-semibold text-primary">
                         {viewLead.phone}
                       </a>
                     ) : (
@@ -546,7 +548,7 @@ export default function LeadProfileDrawer({
                     <div key={d.label} className="min-w-0 rounded-xl border border-border bg-muted/30 px-3 py-2">
                       <p className="text-[11px] text-muted-foreground">{d.label}</p>
                       {d.value && d.href ? (
-                        <a href={d.href} className="block truncate text-sm font-medium text-primary" dir="auto">
+                        <a onClick={onDialNumber && d.href.startsWith('tel:') ? (e)=>{e.preventDefault();onDialNumber(viewLead.id,d.value!,true)} : undefined} href={d.href} className="block truncate text-sm font-medium text-primary" dir="auto">
                           {d.value}
                         </a>
                       ) : (

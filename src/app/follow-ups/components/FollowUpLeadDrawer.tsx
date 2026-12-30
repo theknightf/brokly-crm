@@ -18,10 +18,12 @@ const LogCallModal = dynamic(() => import('@/app/leads-management/components/Log
  */
 export default function FollowUpLeadDrawer({
   leadId,
+  onCall,
   onClose,
   onChanged,
 }: {
   leadId: string;
+  onCall: (id:string,phone:string,secondary?:boolean)=>void;
   onClose: () => void;
   onChanged: () => void;
 }) {
@@ -139,6 +141,8 @@ export default function FollowUpLeadDrawer({
         lead={lead}
         onClose={close}
         onStatusChange={handleStatusChange}
+        onCall={(l) => onCall(l.id,l.phone)}
+        onDialNumber={onCall}
         onLogCall={(l) => setLogCallLead(l)}
         scheduleDate={scheduleDate}
         setScheduleDate={setScheduleDate}

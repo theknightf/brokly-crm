@@ -1,5 +1,5 @@
 'use client';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlarmClock,
   AlertCircle,
@@ -29,6 +29,7 @@ import { nextCairoDay } from '@/lib/reportMetrics';
 import { isAdminRole } from '@/lib/roles';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePwaAgentRestriction } from '@/hooks/usePwaAgentRestriction';
+import { useFollowUpCall } from '@/hooks/useFollowUpCall';
 import { useFollowUpSync } from '@/hooks/useFollowUpSync';
 
 import { followUpBucket, lateLabel } from '@/lib/followUpBucket';
@@ -210,31 +211,10 @@ export default function FollowUpsManagementScreen() {
   const [editTarget, setEditTarget] = useState<FollowUp | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<FollowUp[] | null>(null);
   const loadedOnce = useRef(false);
-  // Call button -> the same post-call popup as the Leads page, then the phone dialer.
-  const [callFu, setCallFu] = useState<FollowUp | null>(null);
+  const {lead:callLead,dial,close:closeCall}=useFollowUpCall(user?.id);
   const startCall = useCallback((fu: FollowUp) => {
-    const phone = fu.leadPhone || fu.contactPhone || '';
-    setCallFu(fu);
-    const tel = phone.replace(/[^0-9+,]/g, '');
-    if (tel) {
-      // let React paint the popup before the OS dialer takes the screen
-      setTimeout(() => {
-        window.location.href = `tel:${tel}`;
-      }, 80);
-    }
-  }, []);
-  const callLead = useMemo(
-    () =>
-      callFu && callFu.leadId
-        ? ({
-            id: callFu.leadId,
-            name: callFu.contactName,
-            phone: callFu.leadPhone || callFu.contactPhone || '',
-            status: callFu.leadStatus || '',
-          } as any)
-        : null,
-    [callFu]
-  );
+    if(fu.leadId)dial(fu.leadId,fu.leadPhone || fu.contactPhone || '');
+  }, [dial]);
   const [counts, setCounts] = useState<Record<Tab, number>>({
     overdue: 0,
     today: 0,
@@ -883,11 +863,11 @@ export default function FollowUpsManagementScreen() {
       <PostCallOutcomeModal
         lead={callLead}
         open={!!callLead}
-        onClose={() => setCallFu(null)}
+        onClose={closeCall}
         onSaved={(lead) => {
           // the follow-up leaves (or is rescheduled): hide it now, then refresh once the server has saved
           setItems((prev) => prev.filter((f) => f.leadId !== lead.id));
-          setCallFu(null);
+          closeDrawer();
           setTimeout(() => void reload(), 2500);
         }}
       />
@@ -962,7 +942,7 @@ export default function FollowUpsManagementScreen() {
       </Modal>
 
       {drawerLeadId && (
-        <FollowUpLeadDrawer leadId={drawerLeadId} onClose={closeDrawer} onChanged={reload} />
+        <FollowUpLeadDrawer onCall={dial} leadId={drawerLeadId} onClose={closeDrawer} onChanged={reload} />
       )}
     </div>
   );
