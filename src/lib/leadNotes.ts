@@ -91,3 +91,8 @@ export function parseCommentBody(body: string): { written: boolean; text: string
   }
   return { written: true, text: b };
 }
+
+export const LEAD_NOTE_CHANGED = "brokly:lead-note-changed";
+export function notifyLeadNoteChanged(leadId: string) {
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(LEAD_NOTE_CHANGED, { detail: leadId }));
+}

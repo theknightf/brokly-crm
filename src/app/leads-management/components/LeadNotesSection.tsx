@@ -1,4 +1,5 @@
 'use client';
+import { notifyLeadNoteChanged } from '@/lib/leadNotes';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Loader2, MessageSquare, PhoneCall, Pin, Plus, Send, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -233,6 +234,7 @@ export default function LeadNotesSection({
   const remove = async (id: string) => {
     try {
       await leadCommentsService.delete(id);
+      notifyLeadNoteChanged(leadId);
       setComments((prev) => prev.filter((c) => c.id !== id));
       toast.success('Note deleted');
     } catch (err: any) {

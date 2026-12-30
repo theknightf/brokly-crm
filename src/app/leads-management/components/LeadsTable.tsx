@@ -33,8 +33,7 @@ import MobileLeadCard from './MobileLeadCard';
 import DuplicateAttemptsBadge from './DuplicateAttemptsBadge';
 import ViewportPopover from '@/components/ui/ViewportPopover';
 import StageMenuList from './StageMenuList';
-import { useIsMobile } from '@/hooks/useIsMobile';
-import { createClient } from '@/lib/supabase/client';
+import { useLastLeadNotes } from '@/hooks/useLastLeadNotes';
 import { useAuth } from '@/contexts/AuthContext';
 import { canDeleteLeads } from '@/lib/roles';
 import { useLanguage } from '@/contexts/LanguageContext';
@@ -236,7 +235,8 @@ interface LeadTableRowProps {
   onDeletePrompt: (id: string) => void;
   onPostCall?: (lead: Lead) => void;
   onOpenLogCall?: (lead: Lead) => void;
-  showProject: boolean;
+  lastNote?: string;
+  showNote: boolean;
   showLast: boolean;
 }
 
@@ -251,7 +251,8 @@ const LeadTableRow = React.memo(function LeadTableRow({
   onDeletePrompt,
   onPostCall,
   onOpenLogCall,
-  showProject,
+  lastNote,
+  showNote,
   showLast,
 }: LeadTableRowProps) {
   const { t, lang } = useLanguage();
@@ -377,6 +378,9 @@ const LeadTableRow = React.memo(function LeadTableRow({
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
               {lead.source || (hasName ? '' : t('leads.noName'))}
             </p>
+            {!showNote && lastNote && (
+              <p dir="auto" title={lastNote} className="truncate text-xs text-muted-foreground">{lastNote}</p>
+            )}
             {!showLast && lead.lastActionAt && (
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate tabular-nums">
                 {new Date(lead.lastActionAt).toLocaleString(localeOf(lang), { timeZone: 'Africa/Cairo', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
@@ -415,25 +419,21 @@ const LeadTableRow = React.memo(function LeadTableRow({
         />
       </td>
 
-      {/* Project & budget — only when the table is wide enough to show it cleanly */}
-      {showProject && (
+      {showNote && (
         <td className={TD}>
-          {lead.project || budget ? (
-            <div className="leading-tight">
-              <p className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                {lead.project || lead.propertyType || ''}
-              </p>
-              <p className="text-[11px] truncate text-zinc-500 dark:text-zinc-400">
-                {lead.unit || (lead.project && lead.propertyType) || ''}
-                {budget && (
-                  <span className="font-semibold tabular-nums text-lime-700 dark:text-lime-300">
-                    {lead.unit || (lead.project && lead.propertyType) ? ' · ' : ''}
-                    {budget} {t('leads.egp')}
-                  </span>
-                )}
-              </p>
-            </div>
-          ) : null}
+          <p dir="auto" title={lastNote} className="line-clamp-2 break-words text-[13px] leading-tight text-foreground">
+            {lastNote || '—'}
+          </p>
+          {(lead.unit || lead.propertyType || budget) && (
+            <p className="truncate text-[11px] text-muted-foreground">
+              {lead.unit || lead.propertyType}
+              {budget && (
+                <span className="font-semibold tabular-nums text-lime-700 dark:text-lime-300">
+                  {lead.unit || lead.propertyType ? ' · ' : ''}{budget} {t('leads.egp')}
+                </span>
+              )}
+            </p>
+          )}
         </td>
       )}
 
@@ -592,12 +592,13 @@ const LeadTableRow = React.memo(function LeadTableRow({
     prev.lead === next.lead &&
     prev.isSelected === next.isSelected &&
     prev.canDelete === next.canDelete &&
-    prev.showProject === next.showProject &&
+    prev.lastNote === next.lastNote &&
+    prev.showNote === next.showNote &&
     prev.showLast === next.showLast
   );
 });
 
-function SkeletonRows({ count = 14, showProject, showLast }: { count?: number; showProject: boolean; showLast: boolean }) {
+function SkeletonRows({ count = 14, showNote, showLast }: { count?: number; showNote: boolean; showLast: boolean }) {
   return (
     <>
       {Array.from({ length: count }).map((_, i) => (
@@ -616,7 +617,7 @@ function SkeletonRows({ count = 14, showProject, showLast }: { count?: number; s
           </td>
           <td className={TD}><div className="h-4 w-24 rounded-full bg-zinc-200 dark:bg-white/10 animate-pulse" /></td>
           <td className={TD}><div className="h-4 w-20 rounded-full bg-zinc-200 dark:bg-white/10 animate-pulse" /></td>
-          {showProject && <td className={TD}><div className="h-4 w-24 rounded-full bg-zinc-200 dark:bg-white/10 animate-pulse" /></td>}
+          {showNote && <td className={TD}><div className="h-4 w-24 rounded-full bg-zinc-200 dark:bg-white/10 animate-pulse" /></td>}
           <td className={TD}><div className="h-4 w-16 rounded-full bg-zinc-200 dark:bg-white/10 animate-pulse" /></td>
           {showLast && <td className={TD}><div className="h-4 w-14 rounded-full bg-zinc-200 dark:bg-white/10 animate-pulse" /></td>}
           <td className={TD}>
@@ -707,7 +708,7 @@ export default function LeadsTable({
 
   // Column set follows the width the table really has (viewport breakpoints lie once
   // the sidebar and browser zoom are involved). Minimums: 36 checkbox + 140 actions
-  // + identity 220 + contact 150 + status 150 + agent 110, project +150, last +100.
+  // + identity 220 + contact 150 + status 150 + agent 110, last note +150, last +100.
   const [tableW, setTableW] = useState(0);
   useEffect(() => {
     const el = scrollerRef.current;
@@ -717,9 +718,9 @@ export default function LeadsTable({
     setTableW(el.clientWidth);
     return () => ro.disconnect();
   }, []);
-  const showProject = tableW === 0 || tableW >= 980;
+  const showNote = tableW === 0 || tableW >= 980;
   const showLast = tableW === 0 || tableW >= 1080;
-  const colWidths = [36, 220, 150, 150, ...(showProject ? [150] : []), 130, ...(showLast ? [100] : []), 140];
+  const colWidths = [36, 220, 150, 150, ...(showNote ? [150] : []), 130, ...(showLast ? [100] : []), 140];
   const colCount = colWidths.length;
   const tableMinWidth = colWidths.reduce((a, b) => a + b, 0);
   // Only fall back to a horizontal scroller when the table truly cannot fit; otherwise the
@@ -759,31 +760,7 @@ export default function LeadsTable({
 
   const visibleLeads = leads.slice(0, renderLimit);
 
-  // Phone cards only: the latest note (time + one-line preview) of the visible leads, one call per batch.
-  // Desktop never runs this (isMobile is false there).
-  const isMobile = useIsMobile();
-  const [lastNotes, setLastNotes] = useState<Record<string, { at: string; preview: string }>>({});
-  const visibleIdsKey = isMobile ? visibleLeads.map((l) => l.id).join(',') : '';
-  useEffect(() => {
-    if (!isMobile || !visibleIdsKey) return;
-    const ids = visibleIdsKey.split(',').filter((id) => !(id in lastNotes));
-    if (!ids.length) return;
-    let alive = true;
-    void (async () => {
-      const { data, error } = await (createClient() as any).rpc('lead_last_notes', { p_ids: ids });
-      if (!alive || error) return;
-      setLastNotes((prev) => {
-        const next = { ...prev };
-        for (const id of ids) next[id] = next[id] || { at: '', preview: '' };
-        for (const r of data || []) next[r.lead_id] = { at: r.last_note_at, preview: r.preview || '' };
-        return next;
-      });
-    })();
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMobile, visibleIdsKey]);
+  const lastNotes = useLastLeadNotes(visibleLeads.map(l => l.id), user?.id);
 
   // Stable callbacks to avoid breaking React.memo on 500 rows
   const handleDeletePrompt = useCallback((id: string) => {
@@ -961,7 +938,14 @@ export default function LeadsTable({
                 {sortableCol(t('leads.colIdentity'), 'name', 'start-9 z-[3] border-e border-black/5 dark:border-white/5')}
                 {plainCol(t('leads.colContactNumber'))}
                 {sortableCol(t('leads.colStage'), 'status')}
-                {showProject && sortableCol(t('leads.colProject'), 'budgetMin')}
+                {showNote && (
+                  <th className={TH} aria-sort={sortKey === 'budgetMin' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                    {t('leads.colLastNote')}
+                    <button type="button" className="flex items-center gap-1 text-[10px] normal-case hover:text-lime-600" onClick={() => onSort('budgetMin')}>
+                      {t('leads.colBudget')} <SortIcon active={sortKey === 'budgetMin'} dir={sortDir} />
+                    </button>
+                  </th>
+                )}
                 {sortableCol(t('leads.colAssigned'), 'agent')}
                 {showLast && plainCol(t('leads.colLastContact'))}
                 {plainCol(t('leads.colQuick'), 'text-center')}
@@ -969,7 +953,7 @@ export default function LeadsTable({
             </thead>
             <tbody>
               {loading && leads.length === 0 ? (
-                <SkeletonRows showProject={showProject} showLast={showLast} />
+                <SkeletonRows showNote={showNote} showLast={showLast} />
               ) : leads.length === 0 ? (
                 <tr>
                   <td colSpan={colCount}>{emptyState}</td>
@@ -988,7 +972,8 @@ export default function LeadsTable({
                     onDeletePrompt={handleDeletePrompt}
                     onPostCall={onPostCall}
                     onOpenLogCall={onOpenLogCall}
-                    showProject={showProject}
+                    lastNote={lastNotes[lead.id]?.preview}
+                    showNote={showNote}
                     showLast={showLast}
                   />
                 ))

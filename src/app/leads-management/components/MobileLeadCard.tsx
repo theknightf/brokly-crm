@@ -6,7 +6,6 @@ import {
   Trash2,
   PhoneCall,
   MessageCircle,
-  MapPin,
   ChevronDown,
   StickyNote,
   Plus,
@@ -316,12 +315,8 @@ function MobileLeadCardInner({
           {lead.assignedAt && <span className="text-muted-foreground/70">Assigned {fmtDate(lead.assignedAt)}</span>}
         </p>
         {lastNote?.preview ? (
-          <p className="mt-1 truncate text-[13px] text-foreground/80" dir="auto">
+          <p className="mt-1 line-clamp-2 break-words text-[13px] text-foreground/80" title={lastNote.preview} dir="auto">
             “{lastNote.preview}”
-          </p>
-        ) : lead.location?.trim() ? (
-          <p className="mt-1 flex items-center gap-1 truncate text-xs text-muted-foreground">
-            <MapPin size={12} className="shrink-0" /> {lead.location}
           </p>
         ) : null}
       </div>
@@ -482,7 +477,8 @@ const MobileLeadCard = React.memo(MobileLeadCardInner, (prev, next) => {
   return (
     prev.lead === next.lead &&
     prev.selected === next.selected &&
-    prev.lastNote?.at === next.lastNote?.at
+    prev.lastNote?.at === next.lastNote?.at &&
+    prev.lastNote?.preview === next.lastNote?.preview
   );
 });
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyLeadNoteChanged } from '@/lib/leadNotes';
 import { createClient } from '@/lib/supabase/client';
 import { followUpBucket, cairoToday } from '@/lib/followUpBucket';
 import { fetchAllRows } from '@/lib/supabase/fetchAllRows';
@@ -3810,6 +3811,7 @@ export const leadCommentsService = {
       )
       .single();
     if (error) throw error;
+    notifyLeadNoteChanged(leadId);
     // Resilient fallback: ensure leads table records the action immediately
     try {
       await supabase

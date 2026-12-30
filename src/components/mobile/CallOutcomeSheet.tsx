@@ -1,4 +1,5 @@
 'use client';
+import { notifyLeadNoteChanged } from '@/lib/leadNotes';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -362,6 +363,7 @@ export function CallOutcomeSheet({
         }
 
         if (item.entityType === 'lead' || !item.entityType) {
+          if (res.ok && note.trim()) notifyLeadNoteChanged(item.id);
           const nextStatus = OUTCOME_TO_STATUS[outcome];
           if (nextStatus) {
             try {

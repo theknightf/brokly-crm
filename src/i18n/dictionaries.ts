@@ -340,6 +340,8 @@ export const dictionaries: Dict = {
   'leads.colIdentity': { en: 'Lead identity & source', ar: 'العميل والمصدر' },
   'leads.colContactNumber': { en: 'Contact number', ar: 'رقم الاتصال' },
   'leads.colStage': { en: 'Status / stage', ar: 'الحالة / المرحلة' },
+  'leads.colLastNote': { en: 'Last note', ar: 'آخر ملاحظة' },
+  'leads.colBudget': { en: 'Budget', ar: 'الميزانية' },
   'leads.colProject': { en: 'Project & budget (EGP)', ar: 'المشروع والميزانية (ج.م)' },
   'leads.colLastContact': { en: 'Last contact', ar: 'آخر تواصل' },
   'leads.colQuick': { en: 'Quick actions', ar: 'إجراءات سريعة' },

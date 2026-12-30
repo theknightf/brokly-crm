@@ -1,4 +1,5 @@
 'use client';
+import { notifyLeadNoteChanged } from '@/lib/leadNotes';
 import React, { useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, CalendarClock, Loader2, PhoneCall, PhoneOff } from 'lucide-react';
 import { toast } from 'sonner';
@@ -78,6 +79,7 @@ export default function LogCallModal({ lead, onClose, onDone, onCallLogged }: Lo
         const j = await res.json().catch(() => ({}));
         throw new Error(j.error || 'Failed to log the call');
       }
+      if (notes.trim()) notifyLeadNoteChanged(lead.id);
       if (followUp && outcome === 'Callback Later') {
         await leadsService.scheduleFollowUp(lead.id, followUp).catch(() => {});
         // Canonical follow-up row so dashboard + follow-up partition stay linked

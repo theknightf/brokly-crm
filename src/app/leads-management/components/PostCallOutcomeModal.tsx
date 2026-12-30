@@ -1,4 +1,5 @@
 'use client';
+import { notifyLeadNoteChanged } from '@/lib/leadNotes';
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, PhoneOff, ThumbsUp, ThumbsDown, CalendarClock, CalendarCheck, AlertTriangle, Ban, X, Loader2, PhoneCall } from 'lucide-react';
@@ -315,6 +316,7 @@ export default function PostCallOutcomeModal({ lead, open, onClose, onSaved }: P
           const j = await res.json().catch(() => ({}));
           throw new Error(j.error || 'Failed to save call log');
         }
+        if (notes.trim()) notifyLeadNoteChanged(lead.id);
       })
       .catch((err) => {
         toast.error(err?.message || 'Failed to save call log');
