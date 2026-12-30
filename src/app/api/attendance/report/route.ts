@@ -5,19 +5,8 @@ import { loadOfficeHours, formatMinutes } from '@/lib/officeHours';
 
 export const dynamic = 'force-dynamic';
 
-function localDay(offset = 0): string {
-  const d = new Date();
-  d.setDate(d.getDate() + offset);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
-function localFromDay(day: string): string {
-  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? `${day}T00:00:00` : '';
-}
-
+import {cairoDay,validDay} from '@/lib/reportMetrics';
+import { fetchAllRows } from '@/lib/supabase/fetchAllRows';
 async function requireAdminRole(supabase: Awaited<ReturnType<typeof createClient>>) {
   const {
     data: { user },
@@ -39,9 +28,10 @@ export async function GET(request: Request) {
   }
 
   const url = new URL(request.url);
-  const from = url.searchParams.get('from') || localDay(0);
-  const to = url.searchParams.get('to') || localDay(0);
+  const from = url.searchParams.get('from') || cairoDay();
+  const to = url.searchParams.get('to') || cairoDay();
 
+  if(!validDay(from)||!validDay(to)||from>to)return NextResponse.json({error:'Invalid dates'},{status:400});
   const office = await loadOfficeHours(supabase);
   const OFFICE_START = office.start;
   const OFFICE_END = office.end;
@@ -52,24 +42,13 @@ export async function GET(request: Request) {
       .from('user_profiles')
       .select('id, full_name, email, role, is_active, team_id')
       .order('full_name'),
-    supabase
-      .from('attendance')
-      .select('user_id, attendance_date, check_in_time, check_out_time')
-      .gte('attendance_date', localFromDay(from))
-      .lte('attendance_date', `${to}T23:59:59.999`)
-      .order('attendance_date'),
+    fetchAllRows((a,b)=>supabase.from('attendance')
+      .select('user_id,attendance_date,check_in_time,check_out_time')
+      .gte('attendance_date',from).lte('attendance_date',to).order('attendance_date').order('id').range(a,b)),
   ]);
 
   if (usersRes.error || attendanceRes.error) {
-    return NextResponse.json({
-      from,
-      to,
-      officeStart: OFFICE_START,
-      officeEnd: OFFICE_END,
-      tolerance: OFFICE_TOLERANCE,
-      users: [],
-      attendance: [],
-    });
+    return NextResponse.json({error:'Attendance unavailable'},{status:500});
   }
 
   return NextResponse.json({

@@ -1,3 +1,5 @@
+import { cairoDay, periodQuery, reportRange, validDay } from '@/lib/reportMetrics';
+import { fetchAllRows } from '@/lib/supabase/fetchAllRows';
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { isAdminRole } from '@/lib/roles';
@@ -58,14 +60,17 @@ export async function GET(request: Request) {
     const filterUserId = url.searchParams.get('user_id') || '';
 
     // Default to the current calendar month.
-    const now = new Date();
+    const now = new Date(cairoDay() + 'T12:00:00');
     const pad = (n: number) => String(n).padStart(2, '0');
     const fallbackFrom = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
     const fallbackTo = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(
       new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()
     )}`;
-    const from = /^\d{4}-\d{2}-\d{2}$/.test(fromParam) ? fromParam : fallbackFrom;
-    const to = /^\d{4}-\d{2}-\d{2}$/.test(toParam) ? toParam : fallbackTo;
+    const from = fromParam || fallbackFrom;
+    const to = toParam || fallbackTo;
+    if (!validDay(from) || !validDay(to) || from > to)
+      return NextResponse.json({ error: 'Invalid date range' }, { status: 400 });
+    const range = reportRange(from, to);
 
     const usersRes = await db
       .from('user_profiles')
@@ -78,33 +83,37 @@ export async function GET(request: Request) {
     if (filterUserId) users = users.filter((u: any) => u.id === filterUserId);
 
     // All activity for the range (needed for per-day breakdowns).
-    const activityRes = await db
-      .from('user_actions')
-      .select('user_id, action_type, created_at')
-      .gte('created_at', `${from}T00:00:00`)
-      .lte('created_at', `${to}T23:59:59.999`);
-    const activity = activityRes.data || [];
-
-    const dailyRes = await db
-      .from('user_daily_activity')
-      .select('user_id, activity_date, total_active_seconds')
-      .gte('activity_date', from)
-      .lte('activity_date', to);
-    const daily = dailyRes.data || [];
-
-    const callsRes = await db
-      .from('call_logs')
-      .select('user_id, created_at')
-      .gte('created_at', `${from}T00:00:00`)
-      .lte('created_at', `${to}T23:59:59.999`);
-    const calls = callsRes.data || [];
-
-    const leadsRes = await db
-      .from('leads')
-      .select('created_by, created_at')
-      .gte('created_at', `${from}T00:00:00`)
-      .lte('created_at', `${to}T23:59:59.999`);
-    const leads = leadsRes.data || [];
+    const [activityRes, dailyRes, callsRes, leadsRes] = await Promise.all([
+      fetchAllRows((a, b) =>
+        periodQuery(db.from('user_actions').select('user_id, action_type, created_at'), range)
+          .order('id')
+          .range(a, b)
+      ),
+      fetchAllRows((a, b) =>
+        db
+          .from('user_daily_activity')
+          .select('user_id,activity_date,total_active_seconds')
+          .gte('activity_date', from)
+          .lte('activity_date', to)
+          .order('activity_date')
+          .order('user_id')
+          .range(a, b)
+      ),
+      fetchAllRows((a, b) =>
+        periodQuery(db.from('call_logs').select('user_id,created_at').eq('channel', 'Call'), range)
+          .order('id')
+          .range(a, b)
+      ),
+      fetchAllRows((a, b) =>
+        periodQuery(db.from('leads').select('created_by,created_at'), range).order('id').range(a, b)
+      ),
+    ]);
+    if ([activityRes, dailyRes, callsRes, leadsRes].some((x) => x.error))
+      throw Error('Incomplete activity report');
+    const activity = activityRes.data,
+      daily = dailyRes.data,
+      calls = callsRes.data,
+      leads = leadsRes.data;
 
     // Build a day-keyed index of dates in range.
     const dayKeys: string[] = [];
@@ -120,7 +129,7 @@ export async function GET(request: Request) {
       activity
         .filter((x: any) => x.user_id === u.id)
         .forEach((x: any) => {
-          const k = String(x.created_at).slice(0, 10);
+          const k = cairoDay(x.created_at);
           aByDay.set(k, (aByDay.get(k) || 0) + 1);
         });
       daily

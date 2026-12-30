@@ -18,7 +18,13 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { sanitizeEgyptPhone } from '@/lib/whatsapp';
-import { addDays, addFollowUpNote, cairoToday, completeFollowUp, rescheduleFollowUp } from './followUpOps';
+import {
+  addDays,
+  addFollowUpNote,
+  cairoToday,
+  completeFollowUp,
+  rescheduleFollowUp,
+} from './followUpOps';
 import type { FollowUp } from './mockFollowUps';
 import { followUpBucket, daysLate } from '@/lib/followUpBucket';
 
@@ -33,7 +39,14 @@ import { followUpBucket, daysLate } from '@/lib/followUpBucket';
    the "message draft" is a template filled from the lead's fields, not a generated text.
    ────────────────────────────────────────────────────────────────────────── */
 
-const HOT_STAGES = new Set(['Meeting', 'Interested', 'Reservation', 'Negotiation', 'Site Visit', 'Reservations']);
+const HOT_STAGES = new Set([
+  'Meeting',
+  'Interested',
+  'Reservation',
+  'Negotiation',
+  'Site Visit',
+  'Reservations',
+]);
 const AWAITING_RE = /no answer|busy|unreach|voicemail|not reachable|switched off/i;
 
 type Heat = 'hot' | 'awaiting' | 'stalled' | 'normal';
@@ -49,7 +62,9 @@ const SNOOZE_REASONS = [
 ];
 
 function dayDiff(a: string, b: string): number {
-  return Math.round((new Date(`${a}T00:00:00Z`).getTime() - new Date(`${b}T00:00:00Z`).getTime()) / 86400000);
+  return Math.round(
+    (new Date(`${a}T00:00:00Z`).getTime() - new Date(`${b}T00:00:00Z`).getTime()) / 86400000
+  );
 }
 
 interface Signal {
@@ -72,9 +87,12 @@ function signalFor(fu: FollowUp, today: string): Signal {
   const daysToDue = bucket === 'upcoming' ? Math.max(1, -diff) : 0;
 
   const touchIso = [fu.lastCallAt, fu.lastActionAt].filter(Boolean).sort().pop() || null;
-  const touchDays = touchIso ? Math.max(0, Math.floor((Date.now() - new Date(touchIso).getTime()) / 86400000)) : null;
+  const touchDays = touchIso
+    ? Math.max(0, Math.floor((Date.now() - new Date(touchIso).getTime()) / 86400000))
+    : null;
 
-  const awaiting = AWAITING_RE.test(fu.lastCallOutcome || '') || /no answer/i.test(fu.leadStatus || '');
+  const awaiting =
+    AWAITING_RE.test(fu.lastCallOutcome || '') || /no answer/i.test(fu.leadStatus || '');
   const hot = HOT_STAGES.has(fu.leadStatus || '') || fu.priority === 'High';
   const stalled = (touchDays !== null && touchDays >= 7) || daysOverdue >= 3;
 
@@ -108,7 +126,8 @@ type Tone = 'friendly' | 'direct' | 'formal';
 type Lang = 'en' | 'ar';
 
 function buildTemplate(fu: FollowUp, sig: Signal, tone: Tone, lang: Lang): string {
-  const first = (fu.contactName || '').trim().split(/\s+/)[0] || (lang === 'ar' ? 'حضرتك' : 'there');
+  const first =
+    (fu.contactName || '').trim().split(/\s+/)[0] || (lang === 'ar' ? 'حضرتك' : 'there');
   const me = (fu.agent || '').trim() || (lang === 'ar' ? 'مستشارك العقاري' : 'your advisor');
   const project = (fu.propertyInterest || '').trim();
   if (lang === 'ar') {
@@ -160,7 +179,11 @@ function waLink(phone: string, text: string): string {
 
 /* ── Small UI pieces ─────────────────────────────────────────────────────── */
 const HEAT_META: Record<Heat, { label: string; cls: string; icon: React.ReactNode } | null> = {
-  hot: { label: 'Hot signal', cls: 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30', icon: <Flame size={11} /> },
+  hot: {
+    label: 'Hot signal',
+    cls: 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30',
+    icon: <Flame size={11} />,
+  },
   awaiting: {
     label: 'Awaiting reply',
     cls: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30',
@@ -193,10 +216,17 @@ function HealthMeter({ health, touchDays }: { health: number; touchDays: number 
         aria-label="Deal health"
         className="h-1.5 rounded-full bg-muted overflow-hidden"
       >
-        <div className={`h-full rounded-full ${color} transition-all`} style={{ width: `${health}%` }} />
+        <div
+          className={`h-full rounded-full ${color} transition-all`}
+          style={{ width: `${health}%` }}
+        />
       </div>
       <p className="mt-1 text-[10.5px] text-muted-foreground">
-        {touchDays === null ? 'No contact yet' : touchDays === 0 ? 'Touched today' : `${touchDays}d without contact`}
+        {touchDays === null
+          ? 'No contact yet'
+          : touchDays === 0
+            ? 'Touched today'
+            : `${touchDays}d without contact`}
       </p>
     </div>
   );
@@ -240,28 +270,43 @@ export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit, 
   );
 
   const counts = useMemo(() => {
-    const c: Record<QuickFilter, number> = { all: open.length, hot: 0, awaiting: 0, stalled: 0, normal: 0 };
+    const c: Record<QuickFilter, number> = {
+      all: open.length,
+      hot: 0,
+      awaiting: 0,
+      stalled: 0,
+      normal: 0,
+    };
     for (const { sig } of open) c[sig.heat]++;
     return c;
   }, [open]);
 
-  const visible = useMemo(() => open.filter(({ sig }) => quick === 'all' || sig.heat === quick), [open, quick]);
+  const visible = useMemo(
+    () => open.filter(({ sig }) => quick === 'all' || sig.heat === quick),
+    [open, quick]
+  );
 
   // The queue, ordered by leverage: hot first, then fading, then today, then what is scheduled.
   const groups = useMemo(() => {
     const byDue = (a: { fu: FollowUp }, b: { fu: FollowUp }) =>
-      `${a.fu.dueDate} ${a.fu.dueTime || ''}`.localeCompare(`${b.fu.dueDate} ${b.fu.dueTime || ''}`);
+      `${a.fu.dueDate} ${a.fu.dueTime || ''}`.localeCompare(
+        `${b.fu.dueDate} ${b.fu.dueTime || ''}`
+      );
     const hot = visible.filter((x) => x.sig.heat === 'hot' && x.sig.daysToDue === 0).sort(byDue);
     const hotSet = new Set(hot);
     const rest = visible.filter((x) => !hotSet.has(x));
-    const fading = rest.filter((x) => x.sig.daysOverdue > 0).sort((a, b) => a.sig.health - b.sig.health);
-    const todayList = rest.filter((x) => x.sig.daysOverdue === 0 && x.sig.daysToDue === 0).sort(byDue);
+    const fading = rest
+      .filter((x) => x.sig.daysOverdue > 0)
+      .sort((a, b) => a.sig.health - b.sig.health);
+    const todayList = rest
+      .filter((x) => x.sig.daysOverdue === 0 && x.sig.daysToDue === 0)
+      .sort(byDue);
     const scheduled = rest.filter((x) => x.sig.daysToDue > 0).sort(byDue);
     return [
-      { key: 'hot', title: 'Hot signals', hint: 'High leverage, act first', icon: <Flame size={14} />, rows: hot },
-      { key: 'fading', title: 'Overdue / Fading', hint: 'Losing momentum every day', icon: <AlarmClock size={14} />, rows: fading },
-      { key: 'today', title: 'Due today', hint: 'On the plan', icon: <Clock size={14} />, rows: todayList },
-      { key: 'scheduled', title: 'Scheduled', hint: 'Coming up', icon: <Zap size={14} />, rows: scheduled },
+      { key: 'hot', title: 'Hot signals', hint: '', icon: <Flame size={14} />, rows: hot },
+      { key: 'fading', title: 'Overdue', hint: '', icon: <AlarmClock size={14} />, rows: fading },
+      { key: 'today', title: 'Due today', hint: '', icon: <Clock size={14} />, rows: todayList },
+      { key: 'scheduled', title: 'Scheduled', hint: '', icon: <Zap size={14} />, rows: scheduled },
     ].filter((g) => g.rows.length > 0);
   }, [visible]);
 
@@ -271,7 +316,14 @@ export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit, 
 
   const windowed = useMemo(() => {
     let budget = shown;
-    const out: { key: string; title: string; hint: string; icon: React.ReactNode; rows: typeof visible; shownRows: typeof visible }[] = [];
+    const out: {
+      key: string;
+      title: string;
+      hint: string;
+      icon: React.ReactNode;
+      rows: typeof visible;
+      shownRows: typeof visible;
+    }[] = [];
     for (const g of groups) {
       const take = g.rows.slice(0, Math.max(0, budget));
       budget -= take.length;
@@ -285,10 +337,20 @@ export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit, 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
-      const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+      const typing =
+        t &&
+        (t.tagName === 'INPUT' ||
+          t.tagName === 'TEXTAREA' ||
+          t.tagName === 'SELECT' ||
+          t.isContentEditable);
       if (e.key === 'Escape') setDrawer(null);
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
-      const map: Record<string, QuickFilter> = { '1': 'all', '2': 'hot', '3': 'awaiting', '4': 'stalled' };
+      const map: Record<string, QuickFilter> = {
+        '1': 'all',
+        '2': 'hot',
+        '3': 'awaiting',
+        '4': 'stalled',
+      };
       if (map[e.key]) setQuick(map[e.key]);
     };
     window.addEventListener('keydown', onKey);
@@ -312,7 +374,9 @@ export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit, 
       hide(fus.map((f) => f.id));
       try {
         for (const fu of fus) await completeFollowUp(fu);
-        toast.success(fus.length === 1 ? `Done: ${fus[0].contactName}` : `${fus.length} follow-ups completed`);
+        toast.success(
+          fus.length === 1 ? `Done: ${fus[0].contactName}` : `${fus.length} follow-ups completed`
+        );
         setSelected(new Set());
         await onChanged();
       } catch (e: any) {
@@ -332,7 +396,9 @@ export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit, 
       try {
         for (const fu of fus) await rescheduleFollowUp(fu, date, time, reason);
         hide(fus.map((f) => f.id)); // they come back in the right bucket after the refresh
-        toast.success(fus.length === 1 ? `Snoozed to ${date}` : `${fus.length} follow-ups snoozed to ${date}`);
+        toast.success(
+          fus.length === 1 ? `Snoozed to ${date}` : `${fus.length} follow-ups snoozed to ${date}`
+        );
         setSelected(new Set());
         setDrawer(null);
         await onChanged();
@@ -347,42 +413,29 @@ export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit, 
   );
 
   const drawerItem = drawer ? open.find((x) => x.fu.id === drawer.id) || null : null;
-  const selectedItems = open.filter((x) => selected.has(x.fu.id)).map((x) => x.fu);
+  const selectedItems = visible.filter((x) => selected.has(x.fu.id)).map((x) => x.fu);
 
   return (
     <div className="space-y-4">
-      {/* Quick filters */}
-      <div className="flex flex-wrap items-center gap-2" role="toolbar" aria-label="Quick filters">
-        {(
-          [
-            ['all', 'All', '1', null],
-            ['hot', 'Hot', '2', <Flame key="f" size={12} />],
-            ['awaiting', 'Awaiting reply', '3', <Hourglass key="h" size={12} />],
-            ['stalled', 'Stalled', '4', <Activity key="a" size={12} />],
-          ] as [QuickFilter, string, string, React.ReactNode][]
-        ).map(([key, label, hotkey, icon]) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={quick === key}
-            onClick={() => setQuick(key)}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-              quick === key
-                ? 'border-primary bg-primary text-primary-foreground'
-                : 'border-border bg-card text-muted-foreground hover:text-foreground hover:border-primary/40'
-            }`}
-          >
-            {icon}
-            {label}
-            <span className="tabular-nums opacity-80">{counts[key]}</span>
-            <kbd className="hidden sm:inline rounded border border-current/20 px-1 text-[9px] opacity-60">{hotkey}</kbd>
-          </button>
-        ))}
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <select
+          aria-label="Focus on this page"
+          value={quick}
+          onChange={(e) => setQuick(e.target.value as QuickFilter)}
+          className="h-10 rounded-lg border border-border bg-card px-2"
+        >
+          <option value="all">This page · All ({counts.all})</option>
+          <option value="hot">Hot ({counts.hot})</option>
+          <option value="awaiting">Awaiting reply ({counts.awaiting})</option>
+          <option value="stalled">Stalled ({counts.stalled})</option>
+        </select>
         {visible.length > 0 && (
           <button
             type="button"
             onClick={() =>
-              setSelected((s) => (s.size === visible.length ? new Set() : new Set(visible.map((x) => x.fu.id))))
+              setSelected((s) =>
+                s.size === visible.length ? new Set() : new Set(visible.map((x) => x.fu.id))
+              )
             }
             className="ms-auto text-xs text-muted-foreground hover:text-foreground"
           >
@@ -394,7 +447,9 @@ export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit, 
       {/* Bulk triage bar */}
       {selectedItems.length > 0 && (
         <div className="sticky top-2 z-20 flex flex-wrap items-center gap-2 rounded-xl border border-primary/40 bg-card/95 px-3 py-2 shadow-lg backdrop-blur">
-          <span className="text-sm font-semibold tabular-nums">{selectedItems.length} selected</span>
+          <span className="text-sm font-semibold tabular-nums">
+            {selectedItems.length} selected
+          </span>
           <span className="mx-1 h-4 w-px bg-border" />
           <button
             disabled={busy}
@@ -410,10 +465,17 @@ export default function FollowUpCockpit({ items, onChanged, onOpenLead, onEdit, 
           >
             +3 days
           </button>
-          <button disabled={busy} onClick={() => doComplete(selectedItems)} className="btn-primary !py-1.5 text-xs">
+          <button
+            disabled={busy}
+            onClick={() => doComplete(selectedItems)}
+            className="btn-primary !py-1.5 text-xs"
+          >
             Mark done
           </button>
-          <button onClick={() => setSelected(new Set())} className="ms-auto text-xs text-muted-foreground hover:text-foreground">
+          <button
+            onClick={() => setSelected(new Set())}
+            className="ms-auto text-xs text-muted-foreground hover:text-foreground"
+          >
             Clear
           </button>
         </div>
@@ -530,7 +592,13 @@ function Card({
 }) {
   const late = sig.daysOverdue > 0;
   const heat = HEAT_META[sig.heat];
-  const stripe = late ? 'bg-red-500' : sig.heat === 'hot' ? 'bg-orange-500' : sig.daysToDue === 0 ? 'bg-amber-500' : 'bg-sky-500';
+  const stripe = late
+    ? 'bg-red-500'
+    : sig.heat === 'hot'
+      ? 'bg-orange-500'
+      : sig.daysToDue === 0
+        ? 'bg-amber-500'
+        : 'bg-sky-500';
   const dueLabel = late
     ? fu.noAction
       ? `No action · ${sig.daysOverdue}d`
@@ -559,23 +627,23 @@ function Card({
       tabIndex={0}
       onKeyDown={onKey}
       aria-label={`${fu.contactName}, ${dueLabel}`}
-      className={`group relative flex overflow-hidden rounded-xl border bg-card transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-ring hover:border-primary/40 hover:shadow-md ${
+      className={`group relative flex overflow-hidden rounded-2xl border bg-card shadow-sm transition-shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-ring hover:border-primary/40 hover:shadow-md ${
         checked ? 'border-primary ring-1 ring-primary/40' : 'border-border'
       }`}
     >
       <span className={`w-1 shrink-0 ${stripe}`} aria-hidden />
-      <div className="flex min-w-0 flex-1 flex-col gap-3 p-3.5 sm:flex-row sm:items-start">
+      <div className="flex min-w-0 flex-1 flex-col gap-3 p-4 md:flex-row md:items-start">
         <input
           type="checkbox"
           checked={checked}
           onChange={onCheck}
           aria-label={`Select ${fu.contactName}`}
-          className="mt-1 h-4 w-4 shrink-0 accent-[var(--primary,#84cc16)]"
+          className="absolute right-4 top-4 h-5 w-5 md:static md:mt-1 shrink-0 accent-[var(--primary,#84cc16)]"
         />
 
         {/* Context: WHY / WHAT CHANGED / NEXT MOVE */}
-        <div className="min-w-0 flex-1 space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-0 flex-1 space-y-2 break-words">
+          <div className="flex flex-wrap items-center gap-2 pr-7 md:pr-0">
             {fu.leadId ? (
               <button
                 type="button"
@@ -593,13 +661,17 @@ function Card({
               </span>
             )}
             {heat && (
-              <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold ${heat.cls}`}>
+              <span
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold ${heat.cls}`}
+              >
                 {heat.icon}
                 {heat.label}
               </span>
             )}
             {fu.priority === 'High' && (
-              <span className="rounded bg-red-500 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">High</span>
+              <span className="rounded bg-red-500 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                High
+              </span>
             )}
             {fu.budgetMax ? (
               <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
@@ -608,24 +680,23 @@ function Card({
             ) : null}
           </div>
 
-          <dl className="grid gap-x-6 gap-y-1 text-xs sm:grid-cols-[auto_1fr]">
-            <dt className="font-semibold text-muted-foreground">Why now</dt>
-            <dd className="text-foreground">
-              {sig.why}
-              {fu.propertyInterest ? <span className="text-muted-foreground"> · {fu.propertyInterest}</span> : null}
-            </dd>
-            <dt className="font-semibold text-muted-foreground">Next move</dt>
-            <dd className="flex items-start gap-1 font-medium text-foreground">
-              <Sparkles size={12} className="mt-0.5 shrink-0 text-primary" />
-              {sig.next}
-            </dd>
-          </dl>
+          <p className="text-xs font-medium text-muted-foreground">
+            {[fu.agent, fu.propertyInterest].filter(Boolean).join(' · ')}
+          </p>
+          <details className="text-xs text-muted-foreground">
+            <summary className="cursor-pointer leading-5 hover:text-foreground">{sig.why}</summary>
+            <p className="mt-1 font-medium text-foreground">{sig.next}</p>
+          </details>
 
           {fu.notes && (
             <div className="rounded-lg bg-muted/60 px-2.5 py-1.5 text-xs text-muted-foreground">
               <p className={`whitespace-pre-line ${notesOpen ? '' : 'line-clamp-2'}`}>{fu.notes}</p>
               {longNote && (
-                <button type="button" onClick={onToggleNotes} className="mt-0.5 font-semibold text-primary hover:underline">
+                <button
+                  type="button"
+                  onClick={onToggleNotes}
+                  className="mt-0.5 font-semibold text-primary hover:underline"
+                >
                   {notesOpen ? 'Show less' : 'Show full note'}
                 </button>
               )}
@@ -634,41 +705,48 @@ function Card({
         </div>
 
         {/* Momentum + actions */}
-        <div className="flex shrink-0 flex-row items-center justify-between gap-3 sm:w-[190px] sm:flex-col sm:items-stretch">
-          <div className="space-y-2">
-            <p className={`flex items-center gap-1 text-xs font-bold ${late ? 'text-red-500' : 'text-foreground'}`}>
+        <div className="flex shrink-0 flex-col gap-2 md:w-[240px]">
+          <div className="flex items-center justify-between gap-1">
+            <p
+              className={`flex items-center gap-1 text-xs font-bold ${late ? 'text-red-500' : 'text-foreground'}`}
+            >
               <Clock size={12} />
               {dueLabel}
             </p>
             <HealthMeter health={sig.health} touchDays={sig.touchDays} />
           </div>
-          <div className="flex items-center gap-1" role="group" aria-label="Actions">
-            {phone && (onCall && fu.leadId ? (
-              <button
-                type="button"
-                onClick={() => onCall(fu)}
-                title="Call"
-                aria-label={`Call ${fu.contactName}`}
-                className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary text-primary-foreground transition hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <Phone size={15} />
-              </button>
-            ) : (
-              <a
-                href={`tel:${phone}`}
-                title="Call"
-                aria-label={`Call ${fu.contactName}`}
-                className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary text-primary-foreground transition hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <Phone size={15} />
-              </a>
-            ))}
+          <div
+            className="flex items-center justify-between gap-1"
+            role="group"
+            aria-label="Actions"
+          >
+            {phone &&
+              (onCall && fu.leadId ? (
+                <button
+                  type="button"
+                  onClick={() => onCall(fu)}
+                  title="Call"
+                  aria-label={`Call ${fu.contactName}`}
+                  className="flex h-11 w-11 items-center justify-center rounded-lg bg-primary text-primary-foreground transition hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Phone size={15} />
+                </button>
+              ) : (
+                <a
+                  href={`tel:${phone}`}
+                  title="Call"
+                  aria-label={`Call ${fu.contactName}`}
+                  className="flex h-11 w-11 items-center justify-center rounded-lg bg-primary text-primary-foreground transition hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Phone size={15} />
+                </a>
+              ))}
             <button
               type="button"
               onClick={() => onDrawer('message')}
               title="Message (ready-made draft)"
               aria-label="Open message draft"
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-emerald-500/40 text-emerald-600 transition hover:bg-emerald-500/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-emerald-400"
+              className="flex h-11 w-11 items-center justify-center rounded-lg border border-emerald-500/40 text-emerald-600 transition hover:bg-emerald-500/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-emerald-400"
             >
               <MessageCircle size={15} />
             </button>
@@ -677,7 +755,7 @@ function Card({
               onClick={() => onDrawer('note')}
               title="Log a note (n)"
               aria-label="Log a note"
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-border text-muted-foreground transition hover:bg-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex h-11 w-11 items-center justify-center rounded-lg border border-border text-muted-foreground transition hover:bg-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <StickyNote size={15} />
             </button>
@@ -686,7 +764,7 @@ function Card({
               onClick={() => onDrawer('snooze')}
               title="Snooze with a reason (s)"
               aria-label="Snooze"
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-border text-muted-foreground transition hover:bg-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex h-11 w-11 items-center justify-center rounded-lg border border-border text-muted-foreground transition hover:bg-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <AlarmClock size={15} />
             </button>
@@ -695,7 +773,7 @@ function Card({
               onClick={onDone}
               title="Mark done (d)"
               aria-label="Mark done"
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-border text-emerald-600 transition hover:bg-emerald-500/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-emerald-400"
+              className="flex h-11 w-11 items-center justify-center rounded-lg border border-border text-emerald-600 transition hover:bg-emerald-500/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-emerald-400"
             >
               <CheckCheck size={15} />
             </button>
@@ -703,7 +781,7 @@ function Card({
           <button
             type="button"
             onClick={() => onEdit(fu)}
-            className="hidden text-[11px] text-muted-foreground hover:text-foreground sm:block sm:text-end"
+            className="text-xs text-muted-foreground hover:text-foreground text-end"
           >
             Edit details
           </button>
@@ -780,8 +858,19 @@ function Drawer({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={`Actions for ${fu.contactName}`}>
-      <button type="button" aria-label="Close" onClick={onClose} className="absolute inset-0 bg-black/40" tabIndex={-1} />
+    <div
+      className="fixed inset-0 z-50 flex justify-end"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Actions for ${fu.contactName}`}
+    >
+      <button
+        type="button"
+        aria-label="Close"
+        onClick={onClose}
+        className="absolute inset-0 bg-black/40"
+        tabIndex={-1}
+      />
       <aside className="relative flex h-full w-full max-w-md flex-col border-s border-border bg-card shadow-2xl">
         <header className="flex items-start justify-between gap-3 border-b border-border p-4">
           <div className="min-w-0">
@@ -815,7 +904,9 @@ function Drawer({
               aria-selected={mode === key}
               onClick={() => onMode(key)}
               className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium ${
-                mode === key ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'
+                mode === key
+                  ? 'border-primary text-primary'
+                  : 'border-transparent text-muted-foreground hover:text-foreground'
               }`}
             >
               {icon}
@@ -828,7 +919,11 @@ function Drawer({
           {mode === 'message' && (
             <>
               <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex rounded-lg border border-border p-0.5" role="group" aria-label="Tone">
+                <div
+                  className="inline-flex rounded-lg border border-border p-0.5"
+                  role="group"
+                  aria-label="Tone"
+                >
                   {(['friendly', 'direct', 'formal'] as Tone[]).map((t) => (
                     <button
                       key={t}
@@ -838,14 +933,20 @@ function Drawer({
                         setTone(t);
                       }}
                       className={`rounded-md px-2.5 py-1 text-xs font-semibold capitalize ${
-                        tone === t ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                        tone === t
+                          ? 'bg-primary text-primary-foreground'
+                          : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
                       {t}
                     </button>
                   ))}
                 </div>
-                <div className="inline-flex rounded-lg border border-border p-0.5" role="group" aria-label="Language">
+                <div
+                  className="inline-flex rounded-lg border border-border p-0.5"
+                  role="group"
+                  aria-label="Language"
+                >
                   {(['ar', 'en'] as Lang[]).map((l) => (
                     <button
                       key={l}
@@ -855,7 +956,9 @@ function Drawer({
                         setLang(l);
                       }}
                       className={`rounded-md px-2.5 py-1 text-xs font-semibold uppercase ${
-                        lang === l ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                        lang === l
+                          ? 'bg-primary text-primary-foreground'
+                          : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
                       {l === 'ar' ? 'عربي' : 'EN'}
@@ -874,7 +977,8 @@ function Drawer({
                 aria-label="Message draft"
               />
               <p className="text-[11px] text-muted-foreground">
-                Draft filled from the lead&apos;s name, project and last call. Edit freely before sending.
+                Draft filled from the lead&apos;s name, project and last call. Edit freely before
+                sending.
               </p>
               <div className="flex gap-2">
                 <a
@@ -929,7 +1033,9 @@ function Drawer({
           {mode === 'snooze' && (
             <>
               <fieldset className="space-y-2">
-                <legend className="mb-1 text-xs font-semibold text-muted-foreground">Why are you snoozing?</legend>
+                <legend className="mb-1 text-xs font-semibold text-muted-foreground">
+                  Why are you snoozing?
+                </legend>
                 {SNOOZE_REASONS.map((r) => (
                   <label
                     key={r}
@@ -937,7 +1043,12 @@ function Drawer({
                       reason === r ? 'border-primary bg-primary/5' : 'border-border hover:bg-muted'
                     }`}
                   >
-                    <input type="radio" name="snooze-reason" checked={reason === r} onChange={() => setReason(r)} />
+                    <input
+                      type="radio"
+                      name="snooze-reason"
+                      checked={reason === r}
+                      onChange={() => setReason(r)}
+                    />
                     {r}
                   </label>
                 ))}
@@ -952,7 +1063,9 @@ function Drawer({
                       aria-pressed={date === d}
                       onClick={() => setDate(d)}
                       className={`rounded-full border px-3 py-1 text-xs font-semibold ${
-                        date === d ? 'border-primary bg-primary text-primary-foreground' : 'border-border text-muted-foreground hover:text-foreground'
+                        date === d
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : 'border-border text-muted-foreground hover:text-foreground'
                       }`}
                     >
                       {label}
@@ -968,7 +1081,13 @@ function Drawer({
                     onChange={(e) => setDate(e.target.value)}
                     aria-label="Date"
                   />
-                  <input type="time" className="input-base" value={time} onChange={(e) => setTime(e.target.value)} aria-label="Time" />
+                  <input
+                    type="time"
+                    className="input-base"
+                    value={time}
+                    onChange={(e) => setTime(e.target.value)}
+                    aria-label="Time"
+                  />
                 </div>
               </div>
               <button

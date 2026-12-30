@@ -210,19 +210,16 @@ export interface FollowUp {
   assignedAt?: string | null;
 }
 export function useFollowUps(token = 0) {
+  const [counts,setCounts]=useState<Record<string,number>>();
   const res = useAsync<FollowUp[]>(async () => {
-    const list = await followUpsService.getAll();
+    const list = await followUpsService.getAll({onMeta:m=>setCounts(m.counts)});
     return ((Array.isArray(list) ? list : []) as FollowUp[]).filter((f) => {
       const s = (f.status || '').trim().toLowerCase();
       return s !== 'completed' && s !== 'cancelled';
     });
   }, [token]);
   useFollowUpSync(res.reload);
-  return res;
+  return {...res,counts};
 }
 
-/** Follow-up "today" uses the device-local date, like the rest of the follow-ups screens. */
-export const localToday = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
+export const localToday=cairoToday;

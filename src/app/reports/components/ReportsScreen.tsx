@@ -1,5 +1,7 @@
 'use client';
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { cairoDay, moveDay,workingDayCount } from '@/lib/reportMetrics';
+import {cairoMinutesOfISO,isFridayHoliday} from '@/lib/attendanceLogic';
+import React, { useRef, useState, useEffect, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 
 import {
@@ -72,27 +74,9 @@ function formatCurrency(value: number) {
   return `${value.toLocaleString()} ج.م`;
 }
 
-function isoDay(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
-function todayIso(): string {
-  return isoDay(new Date());
-}
-
-function daysAgoIso(n: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - n);
-  return isoDay(d);
-}
-
-function monthStartIso(): string {
-  const d = new Date();
-  return isoDay(new Date(d.getFullYear(), d.getMonth(), 1));
-}
+const todayIso=()=>cairoDay();
+const daysAgoIso=(n:number)=>moveDay(todayIso(),-n);
+const monthStartIso=()=>todayIso().slice(0,7)+'-01';
 
 type RangePreset = 'today' | 'week' | 'month' | 'year' | 'custom';
 
@@ -103,18 +87,8 @@ const RANGE_PRESETS: { key: RangePreset; label: string }[] = [
   { key: 'year', label: 'This year' },
 ];
 
-function weekStartIso(): string {
-  const now = new Date();
-  const day = now.getDay();
-  const diff = (day + 6) % 7;
-  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diff);
-  return isoDay(monday);
-}
-
-function yearStartIso(): string {
-  const now = new Date();
-  return isoDay(new Date(now.getFullYear(), 0, 1));
-}
+const weekStartIso=()=>daysAgoIso((new Date(todayIso()).getUTCDay()+6)%7);
+const yearStartIso=()=>todayIso().slice(0,4)+'-01';
 
 function presetRange(key: RangePreset): { from: string; to: string } {
   const today = todayIso();
@@ -133,21 +107,7 @@ function presetRange(key: RangePreset): { from: string; to: string } {
   }
 }
 
-function countDays(from: string, to: string): number {
-  const start = new Date(`${from}T00:00:00`).getTime();
-  const end = new Date(`${to}T00:00:00`).getTime();
-  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return 0;
-  return Math.round((end - start) / 86400000) + 1;
-}
 
-// Local wall-clock minutes (0..1439) from an ISO timestamp. This mirrors what
-// the admin's attendance tab shows, so "late after 12:30" is computed the same.
-function toLocalMinutes(iso: string | null): number {
-  if (!iso) return -1;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return -1;
-  return d.getHours() * 60 + d.getMinutes();
-}
 
 interface ActivityRow {
   id: string;
@@ -187,11 +147,12 @@ function buildActivityRows(activity: any): ActivityRow[] {
   for (const a of activity?.activity || []) {
     const r = idx.get(a.user_id);
     if (!r) continue;
-    const h =
-      toLocalMinutes(a.created_at) >= 0 ? Math.floor(toLocalMinutes(a.created_at) / 60) : -1;
-    if (h >= 0) r.byHour[h] = (r.byHour[h] || 0) + 1;
-    r.byAction[a.action_type || 'Action'] = (r.byAction[a.action_type || 'Action'] || 0) + 1;
-    r.total++;
+    const h=Number(a.hour);
+    const count=Number(a.n);
+    r.byHour[h]=(r.byHour[h]||0)+count;
+    const type=a.action_type||'Action';
+    r.byAction[type]=(r.byAction[type]||0)+count;
+    r.total+=count;
   }
   return rows.sort((a, b) => b.total - a.total);
 }
@@ -221,12 +182,12 @@ function buildHourRows(activity: any, hour: number): HourRow[] {
   for (const a of activity?.activity || []) {
     const r = idx.get(a.user_id);
     if (!r) continue;
-    const mins = toLocalMinutes(a.created_at);
-    if (mins < 0 || Math.floor(mins / 60) !== hour) continue;
-    r.actions++;
-    const t = a.action_type || 'Action';
-    r.byAction[t] = (r.byAction[t] || 0) + 1;
-    if (a.meta === 'Call' || a.meta === 'Video Call') r.calls++;
+    if(Number(a.hour)!==hour) continue;
+    const count=Number(a.n);
+    r.actions+=count;
+    const t=a.action_type||'Action';
+    r.byAction[t]=(r.byAction[t]||0)+count;
+    if(t==='Call Logged')r.calls+=count;
   }
   return rows.filter((r) => r.actions > 0).sort((a, b) => b.actions - a.actions);
 }
@@ -240,10 +201,10 @@ function buildAttendanceRows(
   attendance: any,
   from: string,
   to: string,
-  toleranceMinutes: number
+  toleranceMinutes: number, startMinutes:number
 ): AttendanceRow[] {
   const users = attendance?.users || [];
-  const totalDays = countDays(from, to);
+  const totalDays = workingDayCount(from, to);
   const rows: AttendanceRow[] = users.map((u: any) => ({
     id: u.id,
     name: u.full_name || u.email,
@@ -257,10 +218,14 @@ function buildAttendanceRows(
     records: [],
   }));
   const idx = new Map(rows.map((r) => [r.id, r]));
+  const seen=new Set<string>();
   for (const a of attendance?.attendance || []) {
     const r = idx.get(a.user_id);
     if (!r) continue;
-    const m = toLocalMinutes(a.check_in_time);
+    const m=cairoMinutesOfISO(a.check_in_time);
+    const key=a.user_id+':'+a.attendance_date;
+    if(m<0 || isFridayHoliday(a.attendance_date)||seen.has(key))continue;
+    seen.add(key);
     r.present++;
     r.absent = Math.max(0, r.absent - 1);
     if (m >= 0 && m <= toleranceMinutes) {
@@ -268,7 +233,7 @@ function buildAttendanceRows(
       r.records.push({ date: a.attendance_date, minutes: m });
     } else if (m >= 0) {
       r.late++;
-      r.lateMinutes += Math.max(0, m - 12 * 60);
+      r.lateMinutes += Math.max(0, m - startMinutes);
       r.records.push({ date: a.attendance_date, minutes: m });
     }
   }
@@ -276,6 +241,8 @@ function buildAttendanceRows(
 }
 
 interface ReportData {
+  scopeOptions?:{id:string;name:string}[];
+  scopeMembers?:string[] | null;
   totalLeads: number;
   totalCustomers: number;
   totalRevenue: number;
@@ -416,16 +383,17 @@ export default function ReportsScreen() {
   );
   const [extrasLoading, setExtrasLoading] = useState(false);
   const [extrasAdmin, setExtrasAdmin] = useState(true);
-  const [goalsData, setGoalsData] = useState<{ agentGoals: any[]; targetDeals: number } | null>(null);
-  const [goalsLoading, setGoalsLoading] = useState(false);
+
   // Start at the chooser so every report, including Lead Stages, is discoverable.
   const [view, setView] = useState<'landing' | TabKey>('landing');
   const [userFilter, setUserFilter] = useState<string>('all');
+  const requestId=useRef(0);
+  const extrasId=useRef(0);
+  const changeScope=(scope:string)=>{setUserFilter(scope);void loadReports(from,to,scope);};
 
   useEffect(() => {
     loadReports(from, to);
     loadExtras(from, to);
-    loadGoals(from, to);
     companySettingsService
       .getWorkingHours()
       .then((w: WorkingHours) => setOfficeCfg(buildOfficeHours(w)))
@@ -433,61 +401,32 @@ export default function ReportsScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const loadReports = async (f: string, t: string) => {
+  const loadReports=async(f:string,t:string,scope=userFilter)=>{
+    const id=++requestId.current;
     setLoading(true);
-    try {
-      const result = await reportsService.getSummary(f || undefined, t || undefined);
-      setData(result as ReportData);
-    } catch (err: any) {
-      if (err?.status === 401) {
-        // The access token likely expired while the page was open. Refresh the
-        // session client-side once and retry before giving up.
-        try {
-          const supabase = createClient();
-          await supabase.auth.refreshSession();
-        } catch {
-          /* session refresh failed — the retry below will surface the real status */
-        }
-        try {
-          const result = await reportsService.getSummary(f || undefined, t || undefined);
-          setData(result as ReportData);
-        } catch (err2: any) {
-          toast.error('Your session expired. Please sign in again.');
-        }
-      } else {
-        toast.error(err?.message || 'Failed to load reports');
-      }
-    } finally {
-      setLoading(false);
-    }
+    try{
+      const result=await reportsService.getSummary(f||undefined,t||undefined,scope==='all'?undefined:scope);
+      if(id===requestId.current)setData(result as ReportData);
+    }catch(e:any){
+      if(id===requestId.current){setData(null);toast.error(e.message||'Failed to load reports');}
+    }finally{if(id===requestId.current)setLoading(false);}
   };
 
   const loadExtras = async (f: string, t: string) => {
-    setExtrasLoading(true);
+    const id=++extrasId.current;setExtrasLoading(true);
     try {
       const [act, att] = await Promise.all([
         reportsService.getActivity(f, t),
         reportsService.getAttendanceReport(f, t),
       ]);
+      if(id!==extrasId.current)return;
       setActivity(act);
       setAttendance(att);
       setExtrasAdmin(true);
     } catch {
-      setExtrasAdmin(false);
+      if(id!==extrasId.current)return;setActivity(null);setAttendance(null);setExtrasAdmin(false);
     } finally {
-      setExtrasLoading(false);
-    }
-  };
-
-  const loadGoals = async (f: string, t: string) => {
-    setGoalsLoading(true);
-    try {
-      const res = await reportsService.getGoalsSummary(f, t);
-      setGoalsData(res);
-    } catch {
-      setGoalsData(null);
-    } finally {
-      setGoalsLoading(false);
+      if(id===extrasId.current)setExtrasLoading(false);
     }
   };
 
@@ -497,7 +436,6 @@ export default function ReportsScreen() {
     setRangePreset(preset);
     loadReports(f, t);
     loadExtras(f, t);
-    loadGoals(f, t);
   };
 
   const leadsByStatusData = data
@@ -519,7 +457,7 @@ export default function ReportsScreen() {
   const activityRows = activity ? buildActivityRows(activity) : [];
   const hourRows = hourFilter === 'all' ? [] : buildHourRows(activity, hourFilter);
   const attendanceRows = attendance
-    ? buildAttendanceRows(attendance, from, to, officeCfg.toleranceMinutes)
+    ? buildAttendanceRows(attendance, from, to, officeCfg.toleranceMinutes,officeCfg.startMinutes)
     : [];
   const actionTypes = Array.from(
     new Set(activityRows.flatMap((r) => Object.keys(r.byAction)))
@@ -537,46 +475,22 @@ export default function ReportsScreen() {
     };
     for (const u of activity?.users || []) add(u.id, u.full_name || u.email);
     for (const u of attendance?.users || []) add(u.id, u.full_name || u.email);
-    for (const m of data?.teamPerformance || []) add(m.id, m.name);
+    for(const m of data?.scopeOptions||[])add(m.id,m.name);
     for (const c of data?.callsByEmployee || []) add(c.userId, c.name);
     userOptions.push(...Array.from(map.entries()).map(([id, name]) => ({ id, name })));
     userOptions.sort((a, b) => a.name.localeCompare(b.name));
   }
 
   const selectedUserId = userFilter !== 'all' ? userFilter : null;
-  const selectedTeam = selectedUserId
-    ? (data?.teamPerformance || []).find((m) => m.id === selectedUserId)
-    : null;
-
-  // Per-user scoped copy of the report data: KPI cards and per-user tables
-  // (agent performance, team performance, calls) reflect only the selected user.
-  const filteredData: ReportData | null = data
-    ? {
-        ...data,
-        totalLeads: selectedTeam ? selectedTeam.assignedLeads : data.totalLeads,
-        totalCustomers: selectedTeam ? selectedTeam.closedDeals : data.totalCustomers,
-        totalRevenue: selectedTeam ? selectedTeam.totalRevenue : data.totalRevenue,
-        conversionRate: selectedTeam ? String(selectedTeam.conversionRate) : data.conversionRate,
-        agentPerformance: selectedUserId
-          ? data.agentPerformance.filter((a) => a.name === (selectedTeam?.name ?? ''))
-          : data.agentPerformance,
-        teamPerformance: selectedUserId
-          ? data.teamPerformance.filter((m) => m.id === selectedUserId)
-          : data.teamPerformance,
-        callsByEmployee: selectedUserId
-          ? data.callsByEmployee.filter((c) => c.userId === selectedUserId)
-          : data.callsByEmployee,
-      }
-    : null;
-
+  const filteredData=data;
   const filteredActivityRows = selectedUserId
-    ? activityRows.filter((r) => r.id === selectedUserId)
+    ? activityRows.filter((r)=>data?.scopeMembers?.includes(r.id))
     : activityRows;
   const filteredHourRows = selectedUserId
-    ? hourRows.filter((r) => r.id === selectedUserId)
+    ? hourRows.filter((r)=>data?.scopeMembers?.includes(r.id))
     : hourRows;
   const filteredAttendanceRows = selectedUserId
-    ? attendanceRows.filter((r) => r.id === selectedUserId)
+    ? attendanceRows.filter((r)=>data?.scopeMembers?.includes(r.id))
     : attendanceRows;
 
   const selectedUserName = selectedUserId
@@ -605,7 +519,7 @@ export default function ReportsScreen() {
       tables.push({
         caption: 'Agent Performance',
         headers: ['Agent', 'Leads', 'Won', 'Conversion %'],
-        rows: filteredData.agentPerformance
+        rows: filteredData.agentPerformance.slice()
           .sort((a, b) => b.leads - a.leads)
           .map((a) => [a.name, String(a.leads), String(a.won), String(a.rate)]),
       });
@@ -640,7 +554,7 @@ export default function ReportsScreen() {
       tables.push({
         caption: `Attendance Report (${from} → ${to})`,
         headers: ['User', 'Days Present', 'On Time', 'Late', 'Absent'],
-        rows: filteredAttendanceRows
+        rows: filteredAttendanceRows.slice()
           .sort((a, b) => b.late - a.late)
           .map((r) => [r.name, String(r.present), String(r.onTime), String(r.late), String(r.absent)]),
       });
@@ -674,7 +588,7 @@ export default function ReportsScreen() {
       ['Conversion Rate %', String(filteredData.conversionRate)],
       ...Object.entries(filteredData.leadsByStatus).map(([k, v]) => [`Leads By Status — ${k}`, String(v)]),
       ...Object.entries(filteredData.leadsBySource).map(([k, v]) => [`Leads By Source — ${k}`, String(v)]),
-      ...filteredData.agentPerformance
+      ...filteredData.agentPerformance.slice()
         .sort((a, b) => b.leads - a.leads)
         .map((a) => [`Agent ${a.name}`, `leads ${a.leads}, won ${a.won}, ${a.rate}%`]),
     ];
@@ -708,7 +622,7 @@ export default function ReportsScreen() {
         <div className="flex items-center gap-2">
           <button
             onClick={exportReportsPDF}
-            disabled={loading || !data}
+            disabled={loading || extrasLoading || !data}
             className="btn-secondary text-sm flex items-center gap-1.5 disabled:opacity-50"
             title="Export report as PDF"
           >
@@ -717,7 +631,7 @@ export default function ReportsScreen() {
             </button>
           <button
             onClick={exportReportsCSV}
-            disabled={loading || !data}
+            disabled={loading || extrasLoading || !data}
             className="btn-secondary text-sm flex items-center gap-1.5 disabled:opacity-50"
             title="Export report as CSV"
           >
@@ -761,7 +675,7 @@ export default function ReportsScreen() {
         <div className="flex items-center gap-2 ml-auto flex-wrap">
           <select
             value={userFilter}
-            onChange={(e) => setUserFilter(e.target.value)}
+            onChange={(e)=>changeScope(e.target.value)}
             className="input-base text-sm min-h-[40px] w-auto"
             title="Show data for"
           >
@@ -820,7 +734,7 @@ export default function ReportsScreen() {
                     </span>
                     .{' '}
                     <button
-                      onClick={() => setUserFilter('all')}
+                      onClick={()=>changeScope('all')}
                       className="text-primary font-semibold hover:underline"
                     >
                       View all users
@@ -909,7 +823,7 @@ export default function ReportsScreen() {
                     </span>
                     .{' '}
                     <button
-                      onClick={() => setUserFilter('all')}
+                      onClick={()=>changeScope('all')}
                       className="text-primary font-semibold hover:underline"
                     >
                       View all users
@@ -2310,14 +2224,15 @@ function CallsTab({
     let cancelled = false;
     const load = async () => {
       setLoadingMatrix(true);
+      setMatrix(null);
       setMatrixError(null);
       try {
         const res = await reportsService.getCallsMatrix({
           from,
           to,
-          agent: filters.agent || selectedUserId || undefined,
+          agent: filters.agent || (data.teamPerformance.some(t=>t.id===selectedUserId)?undefined:selectedUserId||undefined),
           teamLeader: filters.teamLeader || undefined,
-          team: filters.team || undefined,
+          team: filters.team || (data.teamPerformance.some(t=>t.id===selectedUserId)?selectedUserId||undefined:undefined),
           project: filters.project || undefined,
           campaign: filters.campaign || undefined,
           source: filters.source || undefined,
@@ -2392,6 +2307,7 @@ function CallsTab({
           )}
         </div>
 
+        {filters.stage && <p className="text-xs text-muted-foreground">Calls without a recorded stage at call time are excluded.</p>}
         {/* Filters bar */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
           <div className="relative">
@@ -2522,7 +2438,7 @@ function CallsTab({
       {(() => {
         const filteredGoals = (() => {
           if (!goalsData?.agentGoals) return [];
-          if (selectedUserId) return goalsData.agentGoals.filter((g:any)=> g.agentId===selectedUserId);
+          if (selectedUserId) return goalsData.agentGoals.filter((g:any)=> data.scopeMembers?.includes(g.agentId));
           return goalsData.agentGoals;
         })();
         const totals = filteredGoals.reduce((acc:any, g:any)=>({
@@ -2541,7 +2457,7 @@ function CallsTab({
             <div>
               <h2 className="text-sm font-semibold text-foreground flex items-center gap-2"><Target size={14} className="text-primary"/> Goals — Lead Lifecycle by Agent</h2>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Standardized stages per agent · {from} → {to} · {filteredGoals.length} agents · Target {goalsData?.targetDeals ?? 15} deals
+                Standardized stages per agent · {from} → {to} · {filteredGoals.length} agents · Target {goalsData?.targetDeals || '—'} deals
               </p>
             </div>
             <button onClick={refreshGoals} className="btn-ghost p-1.5 rounded-lg border border-border" title="Refresh goals"><RefreshCw size={14} className={goalsLoading ? 'animate-spin' : ''}/></button>
@@ -2595,8 +2511,8 @@ function CallsTab({
                       <td className="px-3 py-3 text-right tabular-nums font-semibold">{g.totalCalls}</td>
                       <td className="px-4 py-3 min-w-[180px]">
                         <div className="flex items-center justify-between gap-2 mb-1">
-                          <span className="text-xs text-muted-foreground">{g.stages.doneDeal} / {g.targetDeals} deals</span>
-                          <span className="text-xs font-bold text-primary">{g.goalProgress.toFixed(1)}%</span>
+                          <span className="text-xs text-muted-foreground">{g.stages.doneDeal} / {g.targetDeals || '—'} deals</span>
+                          <span className="text-xs font-bold text-primary">{g.targetDeals ? g.goalProgress.toFixed(1)+'%' : '—'}</span>
                         </div>
                         <div className="w-full h-2 bg-muted rounded-full overflow-hidden">
                           <div className="h-full bg-gradient-to-r from-violet-600 to-indigo-600 rounded-full transition-all" style={{ width: `${Math.min(100, g.goalProgress)}%` }} />
@@ -2616,8 +2532,8 @@ function CallsTab({
                     <td className="px-3 py-3 text-right tabular-nums font-bold">{totals.totalCalls}</td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
-                        <div className="flex-1 h-2 bg-muted rounded-full overflow-hidden"><div className="h-full bg-primary" style={{ width: `${Math.min(100, totals.doneDeal/(goalsData?.targetDeals||15)*100)}%` }} /></div>
-                        <span className="text-xs font-bold">{(totals.doneDeal/(goalsData?.targetDeals||15)*100).toFixed(1)}%</span>
+                        <div className="flex-1 h-2 bg-muted rounded-full overflow-hidden"><div className="h-full bg-primary" style={{ width: `${Math.min(100, goalsData?.targetDeals ? totals.doneDeal/(goalsData.targetDeals*filteredGoals.length)*100 : 0)}%` }} /></div>
+                        <span className="text-xs font-bold">{goalsData?.targetDeals && filteredGoals.length ? (totals.doneDeal/(goalsData.targetDeals*filteredGoals.length)*100).toFixed(1)+'%' : '—'}</span>
                       </div>
                     </td>
                   </tr>
@@ -2733,7 +2649,7 @@ function CallsTab({
 
       {/* Call logs */}
       <div className="mt-8 border-t border-border pt-8">
-        <CallLogsReport />
+        <CallLogsReport key={from+to} from={from} to={to} members={data.scopeMembers} />
       </div>
     </div>
   );

@@ -39,14 +39,14 @@ export default function TeamLeaderHome() {
       <div className="mx-auto flex w-full max-w-[1280px] flex-col gap-6">
         <HomeHeader refreshing={refreshing} />
 
-        <AttentionBar followUps={followUps.data} />
+        <AttentionBar counts={followUps.counts} followUps={followUps.data} />
 
         <KpiRow data={team.data} loading={team.loading} error={team.error} onRetry={team.reload} />
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="min-w-0 lg:col-span-8">
             <FollowUpsPanel
-              items={followUps.data}
+              counts={followUps.counts} items={followUps.data}
               loading={followUps.loading}
               error={followUps.error}
               onRetry={followUps.reload}

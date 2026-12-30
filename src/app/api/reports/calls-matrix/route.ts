@@ -5,13 +5,8 @@ import { ALL_STATUSES } from '@/lib/ui';
 
 export const dynamic = 'force-dynamic';
 
-function isoDay(ms: number): string {
-  const d = new Date(ms);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
+import { activityMatches, ownerOf, periodQuery, reportRange } from '@/lib/reportMetrics';
+import { verifyCall } from '@/lib/callVerification';
 
 export async function GET(request: Request) {
   const supabase = await createClient();
@@ -31,27 +26,58 @@ export async function GET(request: Request) {
   const sourceParam = url.searchParams.get('source');
   const stageParam = url.searchParams.get('stage');
 
-  const hasRange = !!fromParam && !!toParam;
-  const rangeStart = hasRange ? new Date(`${fromParam}T00:00:00`).getTime() : Number.NEGATIVE_INFINITY;
-  const rangeEnd = hasRange ? new Date(`${toParam}T23:59:59.999`).getTime() : Number.POSITIVE_INFINITY;
-  const inRange = (iso: string | null | undefined): boolean => {
-    if (!iso) return !hasRange;
-    const ts = new Date(iso).getTime();
-    if (Number.isNaN(ts)) return !hasRange;
-    return ts >= rangeStart && ts <= rangeEnd;
-  };
+  let range;
+  try {
+    range = reportRange(fromParam, toParam);
+  } catch {
+    return NextResponse.json({ error: 'Invalid date range' }, { status: 400 });
+  }
 
   // Fetch leads with all filter-relevant columns + profiles/teams for team derivation
-  const [leadsRes, profilesRes, teamsRes, membershipsRes, callsRes, activityRes] = await Promise.all([
-    fetchAllRows((a, b) => supabase.from('leads').select('id, crm_status, lead_status, source, project, team, created_at, assigned_to, created_by').order('id').range(a, b)),
-    supabase.from('user_profiles').select('id, full_name, email, team_id'),
-    supabase.from('teams').select('id, name, leader_id'),
-    supabase.from('team_memberships').select('team_id, user_id, is_leader'),
-    fetchAllRows((a, b) => supabase.from('call_logs').select('user_id, entity_id, channel, direction, duration_seconds, outcome, created_at').order('id').range(a, b)),
-    fetchAllRows((a, b) => supabase.from('activity_log').select('user_id, action_type, meta, created_at').order('id').range(a, b)),
-  ]);
+  const [leadsRes, profilesRes, teamsRes, membershipsRes, callsRes, activityRes] =
+    await Promise.all([
+      fetchAllRows((a, b) =>
+        supabase
+          .from('leads')
+          .select(
+            'id, crm_status, lead_status, source, project, team, created_at, assigned_to, created_by'
+          )
+          .order('id')
+          .range(a, b)
+      ),
+      supabase.from('user_profiles').select('id, full_name, email, team_id'),
+      supabase.from('teams').select('id, name, leader_id'),
+      supabase.from('team_memberships').select('team_id, user_id, is_leader'),
+      fetchAllRows((a, b) =>
+        periodQuery(
+          supabase
+            .from('call_logs')
+            .select(
+              'user_id,entity_id,entity_type,lead_id,lead_stage,channel,direction,duration_seconds,outcome,created_at'
+            ),
+          range
+        )
+          .order('id')
+          .range(a, b)
+      ),
+      supabase.rpc('report_activity_hours', {
+        p_from: fromParam,
+        p_to: toParam,
+        p_project: projectParam || null,
+        p_campaign: campaignParam || null,
+        p_source: sourceParam || null,
+        p_stage: stageParam || null,
+      }),
+    ]);
 
-  if (leadsRes.error || profilesRes.error || teamsRes.error || membershipsRes.error || callsRes.error || activityRes.error) {
+  if (
+    leadsRes.error ||
+    profilesRes.error ||
+    teamsRes.error ||
+    membershipsRes.error ||
+    callsRes.error ||
+    activityRes.error
+  ) {
     const msg =
       leadsRes.error?.message ||
       profilesRes.error?.message ||
@@ -70,93 +96,50 @@ export async function GET(request: Request) {
   const allCalls = (callsRes.data || []) as any[];
   const allActivity = (activityRes.data || []) as any[];
 
-  // Date range filter
-  if (hasRange) leads = leads.filter((l) => inRange(l.created_at));
-
-  // Helper: get team for a user via memberships or profile team_id
-  const teamIdForUser = (userId: string | null): string | null => {
-    if (!userId) return null;
-    const m = memberships.find((x: any) => x.user_id === userId);
-    if (m) return m.team_id;
-    const p = profiles.find((x: any) => x.id === userId);
-    return p?.team_id || null;
+  const teamIds = new Set(teams.filter((t) => t.leader_id === teamLeaderParam).map((t) => t.id));
+  for (const m of memberships)
+    if (m.user_id === teamLeaderParam && m.is_leader) teamIds.add(m.team_id);
+  const matchesAgent = (uid: string | null) => {
+    if (agentParam && uid !== agentParam) return false;
+    if (!teamParam && !teamLeaderParam) return true;
+    const ids = memberships.filter((m) => m.user_id === uid).map((m) => m.team_id);
+    if (!ids.length) ids.push(profiles.find((p) => p.id === uid)?.team_id);
+    return ids.some(
+      (id) => (!teamParam || id === teamParam) && (!teamLeaderParam || teamIds.has(id))
+    );
   };
-
-  // Agent filter
-  if (agentParam) {
-    leads = leads.filter((l: any) => l.assigned_to === agentParam || l.created_by === agentParam);
-  }
-
-  // Team filter
-  if (teamParam) {
-    leads = leads.filter((l: any) => {
-      const tid = teamIdForUser(l.assigned_to);
-      return tid === teamParam;
-    });
-  }
-
-  // Team Leader filter: show only leads assigned to members of the leader's team
-  if (teamLeaderParam) {
-    const leaderTeams = teams.filter((t: any) => t.leader_id === teamLeaderParam).map((t: any) => t.id);
-    // Also include memberships where is_leader true
-    const leaderMembershipTeams = memberships
-      .filter((m: any) => m.user_id === teamLeaderParam && m.is_leader)
-      .map((m: any) => m.team_id);
-    const allLeaderTeamIds = Array.from(new Set([...leaderTeams, ...leaderMembershipTeams]));
-    if (allLeaderTeamIds.length === 0) {
-      leads = [];
-    } else {
-      const memberIds = new Set(
-        memberships.filter((m: any) => allLeaderTeamIds.includes(m.team_id)).map((m: any) => m.user_id)
-      );
-      // Also include users whose profile team_id is in leader teams
-      profiles.forEach((p: any) => {
-        if (allLeaderTeamIds.includes(p.team_id)) memberIds.add(p.id);
-      });
-      leads = leads.filter((l: any) => memberIds.has(l.assigned_to) || memberIds.has(l.created_by));
-    }
-  }
-
-  // Project / Campaign / Source / Stage filters
-  if (projectParam) leads = leads.filter((l: any) => (l.project || '') === projectParam);
-  if (campaignParam) leads = leads.filter((l: any) => (l.source || '') === campaignParam || (l.team || '') === campaignParam);
-  if (sourceParam) leads = leads.filter((l: any) => (l.source || '') === sourceParam);
-
-  // Stage filter — applied AFTER computing allowed lead ids so the actions/calls
-  // tables below can scope by the same set of leads when needed.
-  let stageFilteredLeads = leads;
-  if (stageParam) {
-    stageFilteredLeads = leads.filter((l: any) => {
-      const stage = l.crm_status || l.lead_status || 'Fresh Leads';
-      return stage === stageParam;
-    });
-  }
-
-  // Resolve the set of lead ids that pass ALL filters (used for call scoping)
-  const allowedLeadIds = new Set(stageFilteredLeads.map((l: any) => String(l.id)));
-
-  // ── Scope calls & actions to the same agents that own the filtered leads ──
-  const visibleAgentIds = new Set<string>();
-  for (const l of stageFilteredLeads) {
-    if (l.assigned_to) visibleAgentIds.add(String(l.assigned_to));
-    else if (l.created_by) visibleAgentIds.add(String(l.created_by));
-  }
-  if (agentParam) visibleAgentIds.add(agentParam);
-
+  const dimensions = leads.filter(
+    (l) =>
+      (!projectParam || l.project === projectParam) &&
+      (!campaignParam || l.source === campaignParam || l.team === campaignParam) &&
+      (!sourceParam || l.source === sourceParam)
+  );
+  const allowedLeadIds =
+    projectParam || campaignParam || sourceParam
+      ? new Set<string>(dimensions.map((l) => l.id))
+      : null;
+  const stageFilteredLeads = dimensions.filter(
+    (l) =>
+      matchesAgent(ownerOf(l)) &&
+      Date.parse(l.created_at) >= range.start &&
+      Date.parse(l.created_at) < range.end &&
+      (!stageParam || (l.crm_status || l.lead_status || 'Fresh Leads') === stageParam)
+  );
+  // Calls belong to their actor even if the lead was created earlier or subsequently reassigned.
   const scopedCalls = allCalls.filter(
-    (c: any) =>
-      visibleAgentIds.has(c.user_id) &&
-      inRange(c.created_at) &&
-      (!c.entity_id || c.entity_type !== 'lead' || allowedLeadIds.size === 0 || allowedLeadIds.has(String(c.entity_id)))
+    (c) =>
+      matchesAgent(c.user_id) &&
+      activityMatches(c, allowedLeadIds) &&
+      (!stageParam || c.lead_stage === stageParam)
   );
-  const scopedActivity = allActivity.filter(
-    (a: any) => visibleAgentIds.has(a.user_id) && inRange(a.created_at)
-  );
+  const scopedActivity = allActivity.filter((a) => matchesAgent(a.user_id));
 
   // Build Agent × Stage matrix — canonical order from @/lib/ui (same as cards + Import dropdown)
   const ORDER = ALL_STATUSES;
 
-  const stagesInData = Array.from(new Set(stageFilteredLeads.map((l: any) => l.crm_status || l.lead_status || 'Fresh Leads')));
+  const stagesInData = Array.from(
+    new Set(stageFilteredLeads.map((l: any) => l.crm_status || l.lead_status || 'Fresh Leads'))
+  );
   const stages = stagesInData.sort((a: any, b: any) => {
     const ia = ORDER.indexOf(a as string);
     const ib = ORDER.indexOf(b as string);
@@ -172,41 +155,35 @@ export async function GET(request: Request) {
     const p = profiles.find((x: any) => x.id === uid);
     return p?.full_name || p?.email || uid;
   };
-  const displayNameOfAgentFilter = agentParam ? nameOf(agentParam) : '';
 
   const byAgent = new Map<string, Map<string, number>>();
   const totalsByAgent = new Map<string, number>();
   for (const lead of stageFilteredLeads) {
     const stage = lead.crm_status || lead.lead_status || 'Fresh Leads';
-    const agentName = nameOf(lead.assigned_to || lead.created_by);
+    const agentName = ownerOf(lead) || '';
     if (!byAgent.has(agentName)) byAgent.set(agentName, new Map());
     const m = byAgent.get(agentName)!;
     m.set(stage, (m.get(stage) || 0) + 1);
     totalsByAgent.set(agentName, (totalsByAgent.get(agentName) || 0) + 1);
   }
 
-  let agents = Array.from(byAgent.keys());
-  if (agentParam && displayNameOfAgentFilter) {
-    agents = byAgent.has(displayNameOfAgentFilter) ? [displayNameOfAgentFilter] : [];
-  }
-
+  const agents = Array.from(byAgent.keys());
   const rows = agents
     .map((agent) => {
       const counts = displayStages.map((s) => byAgent.get(agent)?.get(s) || 0);
       const total = totalsByAgent.get(agent) || 0;
-      return { agent, counts, total };
+      return { agent: nameOf(agent), userId: agent, counts, total };
     })
     .sort((a, b) => b.total - a.total);
 
-  const columnTotals = displayStages.map((_, idx) => rows.reduce((sum, r) => sum + r.counts[idx], 0));
+  const columnTotals = displayStages.map((_, idx) =>
+    rows.reduce((sum, r) => sum + r.counts[idx], 0)
+  );
   const grandTotal = columnTotals.reduce((sum, v) => sum + v, 0);
 
   // ── Per-agent performance: calls outcomes + actions (from real DB tables) ──
   // Call outcome columns follow the same buckets used across the app:
   //   connected/noAnswer mirror src/lib/callVerification.ts + reports summary.
-  const SUCCESS_OUTCOMES = ['Reached', 'Interested', 'Site Visit', 'Won Deal', 'Customer Replied'];
-  const NO_ANSWER_OUTCOMES = ['No Answer', 'No Answer At All', 'Busy', 'Wrong Number', 'No Reply'];
-
   const perfByAgentId = new Map<
     string,
     {
@@ -231,9 +208,21 @@ export async function GET(request: Request) {
   const ensurePerf = (uid: string) => {
     if (!perfByAgentId.has(uid)) {
       perfByAgentId.set(uid, {
-        calls: 0, connected: 0, noAnswer: 0, incoming: 0, shortCalls: 0, durationSeconds: 0,
-        reached: 0, notInterested: 0, callbacks: 0, whatsapp: 0, emails: 0, meetings: 0,
-        notes: 0, actionsTotal: 0, byAction: {},
+        calls: 0,
+        connected: 0,
+        noAnswer: 0,
+        incoming: 0,
+        shortCalls: 0,
+        durationSeconds: 0,
+        reached: 0,
+        notInterested: 0,
+        callbacks: 0,
+        whatsapp: 0,
+        emails: 0,
+        meetings: 0,
+        notes: 0,
+        actionsTotal: 0,
+        byAction: {},
       });
     }
     return perfByAgentId.get(uid)!;
@@ -241,65 +230,61 @@ export async function GET(request: Request) {
 
   for (const c of scopedCalls) {
     const p = ensurePerf(c.user_id);
-    const dur = Number(c.duration_seconds) || 0;
+    const ch = (c.channel || '').toLowerCase();
+    if (ch === 'whatsapp') p.whatsapp++;
+    if (ch === 'email') p.emails++;
+    if (ch === 'meeting' || ch === 'site visit') p.meetings++;
+    if (ch !== 'call') continue;
     p.calls++;
-    p.durationSeconds += dur;
-    if (
-      SUCCESS_OUTCOMES.includes(c.outcome) ||
-      dur >= 60
-    ) {
-      p.connected++;
-    }
-    if (NO_ANSWER_OUTCOMES.includes(c.outcome)) p.noAnswer++;
+    p.durationSeconds += Number(c.duration_seconds) || 0;
+    const category = verifyCall(c).category;
+    if (category === 'Successful') p.connected++;
+    if (category === 'No Answer') p.noAnswer++;
+    if (category === 'Short Call') p.shortCalls++;
     if (c.direction === 'incoming') p.incoming++;
     if (c.outcome === 'Reached') p.reached++;
     if (c.outcome === 'Not Interested') p.notInterested++;
     if (c.outcome === 'Call back later') p.callbacks++;
-    if ((dur > 0 && dur < 60) && !SUCCESS_OUTCOMES.includes(c.outcome)) p.shortCalls++;
-    const ch = (c.channel || '').toLowerCase();
-    if (ch === 'whatsapp') p.whatsapp++;
-    else if (ch === 'email') p.emails++;
-    else if (ch === 'site visit' || ch === 'meeting') p.meetings++;
   }
-
   for (const a of scopedActivity) {
     const p = ensurePerf(a.user_id);
     const t = a.action_type || 'Action';
-    p.byAction[t] = (p.byAction[t] || 0) + 1;
-    p.actionsTotal++;
-    const meta = typeof a.meta === 'string' ? a.meta : '';
-    if (meta === 'WhatsApp') p.whatsapp++;
-    else if (meta === 'Email') p.emails++;
-    else if (meta === 'Meeting' || meta === 'Video Call') p.meetings++;
-    if (t.toLowerCase().includes('note')) p.notes++;
+    const n = Number(a.n);
+    p.byAction[t] = (p.byAction[t] || 0) + n;
+    p.actionsTotal += n;
+    if (/note|comment added/i.test(t)) p.notes += n;
   }
-
-  const performance = agents.map((agentName) => {
-    const prof = profiles.find((x: any) => x.full_name === agentName || x.email === agentName);
-    const uid = prof?.id || '';
-    const base = perfByAgentId.get(uid) || {
-      calls: 0, connected: 0, noAnswer: 0, incoming: 0, shortCalls: 0, durationSeconds: 0,
-      reached: 0, notInterested: 0, callbacks: 0, whatsapp: 0, emails: 0, meetings: 0,
-      notes: 0, actionsTotal: 0, byAction: {},
-    };
-    return {
-      agent: agentName,
-      userId: uid,
-      ...base,
-      reachPct: base.calls ? Math.round((base.connected / base.calls) * 100) : 0,
-    };
-  }).sort((a, b) => b.calls - a.calls);
+  const performance = Array.from(new Set([...agents, ...perfByAgentId.keys()]))
+    .filter(Boolean)
+    .map((uid) => {
+      const base = ensurePerf(uid);
+      return {
+        agent: nameOf(uid),
+        userId: uid,
+        ...base,
+        reachPct: base.calls ? Math.round((100 * base.connected) / base.calls) : 0,
+      };
+    })
+    .sort((a, b) => b.calls - a.calls);
 
   // Filter options for UI
-  const allLeadsForOptions = hasRange ? (leadsRes.data || []).filter((l: any) => inRange(l.created_at)) : (leadsRes.data || []);
-  const projectOptions = Array.from(new Set((allLeadsForOptions as any[]).map((l: any) => l.project).filter(Boolean))).sort();
+  const allLeadsForOptions = leads;
+  const projectOptions = Array.from(
+    new Set((allLeadsForOptions as any[]).map((l: any) => l.project).filter(Boolean))
+  ).sort();
   // Sources: the one shared list (public.lead_sources, retired ones included), plus any value leads carry that is not in it.
-  const { data: sourceRows } = await supabase.from('lead_sources').select('name').order('name').range(0, 9999);
+  const { data: sourceRows } = await supabase
+    .from('lead_sources')
+    .select('name')
+    .order('name')
+    .range(0, 9999);
   const sourceOptions = Array.from(
-    new Set([
-      ...((sourceRows as any[]) || []).map((r: any) => String(r.name || '').trim()),
-      ...(allLeadsForOptions as any[]).map((l: any) => l.source),
-    ].filter(Boolean))
+    new Set(
+      [
+        ...((sourceRows as any[]) || []).map((r: any) => String(r.name || '').trim()),
+        ...(allLeadsForOptions as any[]).map((l: any) => l.source),
+      ].filter(Boolean)
+    )
   ).sort((a, b) => String(a).localeCompare(String(b)));
 
   return NextResponse.json({
@@ -316,7 +301,12 @@ export async function GET(request: Request) {
         .filter((t: any) => t.leader_id)
         .map((t: any) => {
           const p = profiles.find((x: any) => x.id === t.leader_id);
-          return { id: t.leader_id, name: p?.full_name || 'Unknown', teamId: t.id, teamName: t.name };
+          return {
+            id: t.leader_id,
+            name: p?.full_name || 'Unknown',
+            teamId: t.id,
+            teamName: t.name,
+          };
         }),
       stages: ORDER,
     },

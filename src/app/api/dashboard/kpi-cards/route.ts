@@ -1,3 +1,4 @@
+import {cairoDay,cairoStart} from '@/lib/reportMetrics';
 import { NextResponse } from 'next/server';
 import { fetchAllRows } from '@/lib/supabase/fetchAllRows';
 import { createClient } from '@/lib/supabase/server';
@@ -10,8 +11,6 @@ export const dynamic = 'force-dynamic';
 // Leads Filters, Add/Edit forms). 'All Leads' is filter-only, prepended for cards.
 const FALLBACK_STATUSES = ['All Leads', ...ALL_STATUSES];
 
-// Short server-side cache per user+filter (10s TTL) to eliminate duplicate burst hits
-const kpiServerCache = new Map<string, { expiresAt: number; payload: any }>();
 
 export async function GET(request: Request) {
   const supabase = await createClient();
@@ -24,11 +23,6 @@ export async function GET(request: Request) {
   const teamId = url.searchParams.get('teamId');
   const agentId = url.searchParams.get('agentId');
   const range = url.searchParams.get('range'); // 'month' | null
-  const cacheKey = `${actor.id}:${actor.role}:${teamId || ''}:${agentId || ''}:${range || ''}`;
-  const hit = kpiServerCache.get(cacheKey);
-  if (hit && hit.expiresAt > Date.now()) {
-    return NextResponse.json(hit.payload);
-  }
 
   const normalizedRole = String(actor.role || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   const isOwner = normalizedRole === 'owner' || normalizedRole === 'owner_admin' || normalizedRole === 'owneradmin';
@@ -69,7 +63,7 @@ export async function GET(request: Request) {
   };
   const from = range === 'month' ? cairoMonthStart(0) : undefined;
   const prevFrom = range === 'month' ? cairoMonthStart(-1) : undefined;
-  const prevTo = range === 'month' ? (() => { const d = new Date((from as string) + 'T00:00:00'); d.setDate(0); return d.toISOString().slice(0, 10); })() : undefined;
+  const nextMonth=cairoMonthStart(1);
 
   const db: any = supabase;
 
@@ -100,8 +94,8 @@ export async function GET(request: Request) {
     } else if (withTeamCol && teamId && isAdmin) {
       q = q.eq('team', teamId);
     }
-    if (prevFrom) q = q.gte('created_at', prevFrom);
-    else if (from) q = q.gte('created_at', from);
+    if (prevFrom) q = q.gte('created_at',new Date(cairoStart(prevFrom)).toISOString());
+    else if (from) q = q.gte('created_at',new Date(cairoStart(from)).toISOString());
     return q;
   };
 
@@ -115,11 +109,13 @@ export async function GET(request: Request) {
       : Promise.resolve({ data: [] }),
   ]);
 
+  if(leadsResRaw?.error && !/team/i.test(leadsResRaw.error.message || ''))return NextResponse.json({error:'Incomplete lead metrics'},{status:500});
   let leadRows: any[] = leadsResRaw?.data || [];
   if (leadsResRaw?.error && /team/i.test(leadsResRaw.error.message || '')) {
     const retryQ = buildLeadsQuery(false);
     if (retryQ) {
       const r2 = await fetchAllRows((from, to) => buildLeadsQuery(false)!.order('id').range(from, to));
+      if(r2.error)return NextResponse.json({error:'Incomplete lead metrics'},{status:500});
       leadRows = r2?.data || [];
     }
   }
@@ -153,7 +149,6 @@ export async function GET(request: Request) {
     prevByStage.set(st, 0);
   }
 
-  const prevToEnd = prevTo ? `${prevTo}T23:59:59.999Z` : undefined;
   for (const row of leadRows) {
     const raw = String(row.crm_status || row.lead_status || '').trim();
     const lower = raw.toLowerCase();
@@ -164,9 +159,9 @@ export async function GET(request: Request) {
       matchedStage = canonicalByLower.get(lower);
     }
 
-    const createdAt = row.created_at ? String(row.created_at) : '';
-    const inCurr = !from || createdAt >= from;
-    const inPrev = !!(prevFrom && prevToEnd && createdAt >= prevFrom && createdAt <= prevToEnd);
+    const createdAt = row.created_at ? cairoDay(row.created_at) : '';
+    const inCurr = !from || (createdAt >= from && createdAt < nextMonth);
+    const inPrev = !!(prevFrom && from && createdAt >= prevFrom && createdAt < from);
 
     if (inCurr) {
       currByStage.set('All Leads', (currByStage.get('All Leads') || 0) + 1);
@@ -215,6 +210,5 @@ export async function GET(request: Request) {
     period: { from: from || 'all-time', to: cairoDate(new Date()) },
     scope: isOwner ? 'owner-global' : (normalizedRole === 'admin' || normalizedRole === 'limited_admin') ? 'admin-team' : teamMemberIds ? 'team' : assignedFilter ? 'sales-assigned' : 'unknown',
   };
-  kpiServerCache.set(cacheKey, { expiresAt: Date.now() + 10_000, payload });
   return NextResponse.json(payload);
 }

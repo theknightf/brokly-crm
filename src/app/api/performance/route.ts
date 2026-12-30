@@ -1,3 +1,5 @@
+import { cairoDay, reportRange, validDay } from '@/lib/reportMetrics';
+import { fetchAllRows } from '@/lib/supabase/fetchAllRows';
 import { NextResponse } from 'next/server';
 import { createClient as createServerClient } from '@/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
@@ -5,7 +7,14 @@ import { isAdminRole } from '@/lib/roles';
 
 export const dynamic = 'force-dynamic';
 
-const SALES_ROLES = ['broker', 'branch_manager', 'team_leader', 'senior_agent', 'agent', 'telecaller'];
+const SALES_ROLES = [
+  'broker',
+  'branch_manager',
+  'team_leader',
+  'senior_agent',
+  'agent',
+  'telecaller',
+];
 const CALL_TYPES = ['Call', 'Video Call'];
 
 function pad(n: number) {
@@ -62,16 +71,18 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const period = url.searchParams.get('period') || 'day';
   const refStr = url.searchParams.get('date');
-  const ref =
-    refStr && /^\d{4}-\d{2}-\d{2}$/.test(refStr) ? new Date(`${refStr}T00:00:00`) : new Date();
+  if (refStr && !validDay(refStr))
+    return NextResponse.json({ error: 'Invalid date' }, { status: 400 });
+  const ref = new Date((refStr || cairoDay()) + 'T12:00:00');
   if (!['day', 'week', 'month'].includes(period)) {
     return NextResponse.json({ error: 'Invalid period' }, { status: 400 });
   }
 
   const { start, end } = startOfPeriod(period, ref);
-  const startISO = `${start}T00:00:00.000Z`;
-  const endISO = `${end}T23:59:59.999Z`;
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const range = reportRange(start, end);
+  const startISO = new Date(range.start).toISOString(),
+    endISO = new Date(range.end).toISOString();
+  const todayStr = cairoDay();
 
   const [
     usersRes,
@@ -84,38 +95,64 @@ export async function GET(request: Request) {
     historyRes,
   ] = await Promise.all([
     db.from('user_profiles').select('id, full_name, email, role, is_active'),
-    db
-      .from('leads')
-      .select(
-        'id, name, created_by, created_at, follow_up_due, lead_status, last_contact, assigned_to'
-      )
-      .gte('created_at', startISO)
-      .lte('created_at', endISO),
-    db
-      .from('follow_ups')
-      .select(
-        'id, title, created_by, follow_up_type, follow_up_status, due_date, completed_at, created_at'
-      ),
-    db
-      .from('lead_comments')
-      .select('lead_id, user_id, created_at')
-      .gte('created_at', startISO)
-      .lte('created_at', endISO),
-    db
-      .from('user_actions')
-      .select('user_id, created_at')
-      .gte('created_at', startISO)
-      .lte('created_at', endISO),
-    db
-      .from('user_daily_activity')
-      .select('user_id, activity_date, total_active_seconds')
-      .gte('activity_date', start)
-      .lte('activity_date', end),
-    db
-      .from('user_sessions')
-      .select('user_id, created_at')
-      .gte('created_at', startISO)
-      .lte('created_at', endISO),
+    fetchAllRows((a, b) =>
+      db
+        .from('leads')
+        .select(
+          'id, name, created_by, created_at, follow_up_due, lead_status, last_contact, assigned_to'
+        )
+        .gte('created_at', startISO)
+        .lt('created_at', endISO)
+        .order('id')
+        .range(a, b)
+    ),
+    fetchAllRows((a, b) =>
+      db
+        .from('follow_ups')
+        .select(
+          'id, lead_id, created_by, follow_up_type, follow_up_status, due_date, completed_at, created_at'
+        )
+        .gte('created_at', startISO)
+        .lt('created_at', endISO)
+        .order('id')
+        .range(a, b)
+    ),
+    fetchAllRows((a, b) =>
+      db
+        .from('lead_comments')
+        .select('lead_id, user_id, created_at')
+        .gte('created_at', startISO)
+        .lt('created_at', endISO)
+        .order('id')
+        .range(a, b)
+    ),
+    fetchAllRows((a, b) =>
+      db
+        .from('user_actions')
+        .select('user_id, created_at')
+        .gte('created_at', startISO)
+        .lt('created_at', endISO)
+        .order('id')
+        .range(a, b)
+    ),
+    fetchAllRows((a, b) =>
+      db
+        .from('user_daily_activity')
+        .select('user_id, activity_date, total_active_seconds')
+        .gte('activity_date', start)
+        .lte('activity_date', end)
+        .order('id')
+        .range(a, b)
+    ),
+    fetchAllRows((a, b) =>
+      db
+        .from('user_sessions')
+        .select('user_id, created_at')
+        .gte('created_at', startISO)
+        .lt('created_at', endISO)
+        .order('id')
+        .range(a, b)
+    ),
     db
       .from('sales_performance')
       .select('*')
@@ -125,6 +162,12 @@ export async function GET(request: Request) {
       .order('score', { ascending: false }),
   ]);
 
+  if (
+    [usersRes, leadsRes, followRes, commentsRes, actionRes, activityRes, sessionsRes].some(
+      (x) => x.error
+    )
+  )
+    return NextResponse.json({ error: 'Incomplete performance data' }, { status: 500 });
   const users = usersRes.data || [];
   const leads = leadsRes.data || [];
   const followUps = followRes.data || [];
@@ -139,21 +182,21 @@ export async function GET(request: Request) {
     .filter((u: any) => SALES_ROLES.includes(u.role))
     .map((u: any) => {
       const uid = u.id;
-      const myLeads = leads.filter((l: any) => l.created_by === uid || l.assigned_to === uid);
+      const myLeads = leads.filter((l: any) => l.assigned_to === uid);
       const myFollowups = followUps.filter((f: any) => f.created_by === uid);
       const myComments = comments.filter((c: any) => c.user_id === uid);
       const myActions = actions.filter((a: any) => a.user_id === uid);
       const mySessions = sessions.filter((s: any) => s.user_id === uid);
       const myDaily = dailyActivity.filter((d: any) => d.user_id === uid);
 
-      const leadsCreated = myLeads.length;
+      const leadsCreated = leads.filter((l) => l.created_by === uid).length;
       const leadsAssigned = myLeads.length;
 
       // Follow-ups
       const activeFollowups = myFollowups.filter((f: any) => f.follow_up_status !== 'Cancelled');
       const totalFollowups = activeFollowups.length;
       const completedFollowups = activeFollowups.filter(
-        (f: any) => f.follow_up_status === 'Completed' || f.completed_at
+        (f: any) => f.follow_up_status === 'Completed'
       ).length;
 
       // Overdue: pending & due before today
@@ -172,8 +215,7 @@ export async function GET(request: Request) {
           (f.follow_up_status === 'Pending' ||
             f.follow_up_status === 'In Progress' ||
             f.follow_up_status === 'Overdue') &&
-          new Date(f.due_date + 'T23:59:59') < new Date(todayStr + 'T00:00:00') &&
-          !f.completed_at
+          new Date(f.due_date + 'T23:59:59') < new Date(todayStr + 'T00:00:00')
       ).length;
 
       // Overdue leads: not Won/Lost and follow_up_due < today
@@ -186,15 +228,7 @@ export async function GET(request: Request) {
       ).length;
 
       // Leads contacted: any comment or the lead has last_contact within period
-      const contactedLeadIds = new Set([
-        ...comments
-          .filter((c: any) => myLeads.some((l: any) => l.id === c.lead_id))
-          .map((c: any) => c.lead_id),
-      ]);
-      myLeads.forEach((l: any) => {
-        if (l.last_contact && l.last_contact >= start && l.last_contact <= end)
-          contactedLeadIds.add(l.id);
-      });
+      const contactedLeadIds = new Set(myComments.map((c) => c.lead_id));
       const leadsContacted = myLeads.filter((l: any) => contactedLeadIds.has(l.id)).length;
 
       // Active seconds in period
@@ -213,16 +247,16 @@ export async function GET(request: Request) {
       const productiveHours = activeSeconds / 3600;
       const productivity = productiveHours > 0 ? Math.round(actionCount / productiveHours) : 0;
 
-      // Avg response: time lead created -> first follow-up due (proxy for responsiveness)
+      // Avg response: time lead created -> first recorded follow-up (proxy for responsiveness)
       let respTotal = 0,
         respCount = 0;
       myLeads.forEach((l: any) => {
-        const fu = myFollowups.find(
-          (f: any) => f.created_by === uid && f.created_at >= l.created_at
-        );
+        const fu = myFollowups
+          .filter((f) => f.lead_id === l.id && Date.parse(f.created_at) >= Date.parse(l.created_at))
+          .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))[0];
         if (fu) {
           respTotal +=
-            (new Date(fu.due_date).getTime() - new Date(l.created_at).getTime()) / 3600000;
+            (new Date(fu.created_at).getTime() - new Date(l.created_at).getTime()) / 3600000;
           respCount++;
         }
       });
@@ -380,44 +414,46 @@ export async function GET(request: Request) {
     })
     .sort((a: any, b: any) => b.score - a.score);
 
-  // Upsert snapshots to keep permanent history
-  const upsertRows = results.map((r: any) => ({
-    user_id: r.user.id,
-    period_type: period,
-    period_start: start,
-    period_end: end,
-    score: r.score,
-    grade: r.grade,
-    leads_created: r.leads_created,
-    leads_assigned: r.leads_assigned,
-    total_followups: r.total_followups,
-    completed_followups: r.completed_followups,
-    overdue_followups: r.overdue_followups,
-    unanswered_calls: r.unanswered_calls,
-    overdue_leads: r.overdue_leads,
-    leads_contacted: r.leads_contacted,
-    active_seconds: r.active_seconds,
-    actions: r.actions,
-    followup_rate: r.followup_rate,
-    contact_rate: r.contact_rate,
-    productivity: r.productivity,
-    avg_response_hours: Math.round(r.avg_response_hours * 100) / 100,
-    hours_since_last_activity: Math.round(r.hours_since_last_activity * 100) / 100,
-    category_scores: r.category_scores,
-    lost_points: r.lost_points,
-    strengths: r.strengths,
-    weaknesses: r.weaknesses,
-    recommendations: r.recommendations,
-    is_current: true,
-    computed_at: new Date().toISOString(),
-  }));
+  // Closed periods are read-only. Historical reports must not overwrite their snapshots.
+  if (start <= todayStr && todayStr <= end) {
+    const upsertRows = results.map((r: any) => ({
+      user_id: r.user.id,
+      period_type: period,
+      period_start: start,
+      period_end: end,
+      score: r.score,
+      grade: r.grade,
+      leads_created: r.leads_created,
+      leads_assigned: r.leads_assigned,
+      total_followups: r.total_followups,
+      completed_followups: r.completed_followups,
+      overdue_followups: r.overdue_followups,
+      unanswered_calls: r.unanswered_calls,
+      overdue_leads: r.overdue_leads,
+      leads_contacted: r.leads_contacted,
+      active_seconds: r.active_seconds,
+      actions: r.actions,
+      followup_rate: r.followup_rate,
+      contact_rate: r.contact_rate,
+      productivity: r.productivity,
+      avg_response_hours: Math.round(r.avg_response_hours * 100) / 100,
+      hours_since_last_activity: Math.round(r.hours_since_last_activity * 100) / 100,
+      category_scores: r.category_scores,
+      lost_points: r.lost_points,
+      strengths: r.strengths,
+      weaknesses: r.weaknesses,
+      recommendations: r.recommendations,
+      is_current: true,
+      computed_at: new Date().toISOString(),
+    }));
 
-  try {
-    await db
-      .from('sales_performance')
-      .upsert(upsertRows, { onConflict: 'user_id,period_type,period_start,period_end' });
-  } catch {
-    /* history still works without upsert */
+    try {
+      await db
+        .from('sales_performance')
+        .upsert(upsertRows, { onConflict: 'user_id,period_type,period_start,period_end' });
+    } catch {
+      /* history still works without upsert */
+    }
   }
 
   return NextResponse.json({

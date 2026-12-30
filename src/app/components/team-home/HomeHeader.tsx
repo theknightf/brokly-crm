@@ -54,7 +54,7 @@ export function HomeHeader({ refreshing }: { refreshing: boolean }) {
 }
 
 /** Slim row of action chips; renders nothing when there is nothing to act on. Replaces the check-in card. */
-export function AttentionBar({ followUps }: { followUps: FollowUp[] | null }) {
+export function AttentionBar({ followUps,counts }: { counts?:Record<string,number>; followUps: FollowUp[] | null }) {
   const { t } = useLanguage();
   const fmt = useFmt();
   const { token } = useHome();
@@ -100,8 +100,8 @@ export function AttentionBar({ followUps }: { followUps: FollowUp[] | null }) {
   };
 
   const today = cairoToday();
-  const overdue = (followUps || []).filter((f) => followUpBucket(f, today) === 'late').length;
-  const dueToday = (followUps || []).filter((f) => followUpBucket(f, today) === 'today').length;
+  const overdue = counts?.overdue ?? (followUps || []).filter((f) => followUpBucket(f, today) === 'late').length;
+  const dueToday = counts?.today ?? (followUps || []).filter((f) => followUpBucket(f, today) === 'today').length;
 
   if (checkedIn !== false && overdue === 0 && dueToday === 0) return null;
 

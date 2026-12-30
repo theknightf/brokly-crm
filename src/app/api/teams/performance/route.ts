@@ -1,3 +1,5 @@
+import { dealValue, isDeal, ownerOf, periodQuery, reportRange } from '@/lib/reportMetrics';
+import { fetchAllRows } from '@/lib/supabase/fetchAllRows';
 import { NextResponse } from 'next/server';
 import { createClient as createServerClient } from '@/lib/supabase/server';
 import { isAdminRole } from '@/lib/roles';
@@ -31,8 +33,12 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const from = url.searchParams.get('from') || '';
   const to = url.searchParams.get('to') || '';
-  const startISO = /^\d{4}-\d{2}-\d{2}$/.test(from) ? `${from}T00:00:00` : '';
-  const endISO = /^\d{4}-\d{2}-\d{2}$/.test(to) ? `${to}T23:59:59.999` : '';
+  let range;
+  try {
+    range = reportRange(from, to);
+  } catch {
+    return NextResponse.json({ error: 'Invalid dates' }, { status: 400 });
+  }
 
   try {
     const { data: actor } = await supabase
@@ -40,7 +46,8 @@ export async function GET(request: Request) {
       .select('id, role, is_active')
       .eq('id', user.id)
       .maybeSingle();
-    if (!actor || actor.is_active === false) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    if (!actor || actor.is_active === false)
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
     const isAdmin = isAdminRole(actor.role);
 
@@ -93,57 +100,49 @@ export async function GET(request: Request) {
         .from('user_profiles')
         .select('id, full_name, email, role')
         .in('id', allMemberIds.length ? allMemberIds : ['00000000-0000-0000-0000-000000000000']),
-      supabase
-        .from('leads')
-        .select('id, name, assigned_to, created_by, lead_status, crm_status, budget_max, project')
-        .in(
-          'assigned_to',
-          allMemberIds.length ? allMemberIds : ['00000000-0000-0000-0000-000000000000']
-        ),
-      supabase
-        .from('call_logs')
-        .select('user_id, channel, duration_seconds, outcome, created_at')
-        .in('user_id', allMemberIds.length ? allMemberIds : ['00000000-0000-0000-0000-000000000000']),
-      supabase
-        .from('expenses')
-        .select('created_by, amount, expense_date')
-        .in(
-          'created_by',
-          allMemberIds.length ? allMemberIds : ['00000000-0000-0000-0000-000000000000']
-        ),
+      fetchAllRows((a, b) =>
+        periodQuery(
+          supabase
+            .from('leads')
+            .select('assigned_to,created_by,lead_status,crm_status,final_price,total_price'),
+          range
+        )
+          .order('id')
+          .range(a, b)
+      ),
+      fetchAllRows((a, b) =>
+        periodQuery(
+          supabase.from('call_logs').select('user_id,duration_seconds').eq('channel', 'Call'),
+          range
+        )
+          .order('id')
+          .range(a, b)
+      ),
+      fetchAllRows((a, b) =>
+        supabase.from('expenses').select('created_by,amount,expense_date').order('id').range(a, b)
+      ),
       supabase.from('team_leader_ratings').select('*').in('team_id', teamIds),
     ]);
-
+    if ([profilesRes, leadsRes, callsRes, expensesRes, ratingsRes].some((x) => x.error))
+      throw Error('Incomplete team data');
     const profiles = profilesRes.data || [];
-    const leads = (leadsRes.data || []).filter((l: any) => {
-      if (startISO && l.created_at < startISO) return false;
-      if (endISO && l.created_at > endISO) return false;
-      return true;
-    });
-    const calls = (callsRes.data || []).filter((c: any) => {
-      if (startISO && c.created_at && c.created_at < startISO) return false;
-      if (endISO && c.created_at && c.created_at > endISO) return false;
-      return true;
-    });
-    const expenses = (expensesRes.data || []).filter((e: any) => {
-      if (!startISO) return true;
-      if (e.expense_date && e.expense_date < from) return false;
-      if (e.expense_date && e.expense_date > to) return false;
-      return true;
-    });
+    const leads = leadsRes.data;
+    const calls = callsRes.data;
+    const expenses = expensesRes.data.filter(
+      (e) => !from || (e.expense_date >= from && e.expense_date <= to)
+    );
     const ratings = ratingsRes.data || [];
 
     const profileById = new Map(profiles.map((p: any) => [p.id, p]));
-    const leadByMember = (memberId: string) =>
-      leads.filter((l: any) => l.assigned_to === memberId || l.created_by === memberId);
+    const leadByMember = (memberId: string) => leads.filter((l: any) => ownerOf(l) === memberId);
     const callsByMember = (memberId: string) => calls.filter((c: any) => c.user_id === memberId);
     const expensesByMember = (memberId: string) =>
       expenses.filter((e: any) => e.created_by === memberId);
 
     const memberStats = (memberId: string) => {
       const myLeads = leadByMember(memberId);
-      const won = myLeads.filter((l: any) => l.lead_status === 'Won');
-      const revenue = won.reduce((s: number, l: any) => s + Number(l.budget_max || 0), 0);
+      const won = myLeads.filter(isDeal);
+      const revenue = won.reduce((s: number, l: any) => s + dealValue(l), 0);
       const myCalls = callsByMember(memberId);
       const myExpenses = expensesByMember(memberId);
       return {
@@ -155,7 +154,9 @@ export async function GET(request: Request) {
           (s: number, c: any) => s + Number(c.duration_seconds || 0),
           0
         ),
-        expenses: Math.round(myExpenses.reduce((s: number, e: any) => s + Number(e.amount || 0), 0) * 100) / 100,
+        expenses:
+          Math.round(myExpenses.reduce((s: number, e: any) => s + Number(e.amount || 0), 0) * 100) /
+          100,
       };
     };
 
@@ -261,7 +262,10 @@ export async function POST(request: Request) {
     .eq('id', user.id)
     .maybeSingle();
   if (!actor || actor.is_active === false || !isAdminRole(actor.role)) {
-    return NextResponse.json({ error: 'Forbidden — only Owner/Admin can rate team leaders' }, { status: 403 });
+    return NextResponse.json(
+      { error: 'Forbidden — only Owner/Admin can rate team leaders' },
+      { status: 403 }
+    );
   }
 
   const body = await request.json();

@@ -1,3 +1,5 @@
+import { workingDayCount,cairoDay, moveDay, periodQuery,reportRange } from '@/lib/reportMetrics';
+import {cairoMinutesOfISO} from '@/lib/attendanceLogic';
 import { NextResponse } from 'next/server';
 import { fetchAllRows } from '@/lib/supabase/fetchAllRows';
 import { createClient } from '@/lib/supabase/server';
@@ -8,20 +10,13 @@ import { isFridayHoliday, isFridayInTimeZone } from '@/lib/attendanceLogic';
 export const dynamic = 'force-dynamic';
 
 function pad(n: number) { return String(n).padStart(2, '0'); }
-function localDay(offset = 0): string {
-  const d = new Date(); d.setDate(d.getDate() + offset);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
+function localDay(offset=0){return moveDay(cairoDay(),offset);}
 function monthRange(y: number, m: number) {
   const from = `${y}-${pad(m + 1)}-01`;
   const last = new Date(y, m + 1, 0).getDate();
   return { from, to: `${y}-${pad(m + 1)}-${pad(last)}` };
 }
-function minutesOfDay(iso?: string | null) {
-  if (!iso) return -1;
-  const d = new Date(iso); if (Number.isNaN(d.getTime())) return -1;
-  return d.getHours() * 60 + d.getMinutes();
-}
+const minutesOfDay=cairoMinutesOfISO;
 function durationHours(a?: string | null, b?: string | null) {
   if (!a || !b) return 0;
   const x = new Date(a).getTime(), y = new Date(b).getTime();
@@ -73,27 +68,27 @@ export async function GET(request: Request) {
   const office = await loadOfficeHours(supabase as any);
   const today = localDay(0);
   const weekAgo = localDay(-6);
-  const now = new Date();
+  const now = new Date(today+'T12:00:00');
   const thisMonth = monthRange(now.getFullYear(), now.getMonth());
   const prevMonth = monthRange(now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear(), now.getMonth() === 0 ? 11 : now.getMonth() - 1);
-  const period = rangeParam === 'month' ? thisMonth : { from: weekAgo, to: today };
-  const totalDays = Math.round((new Date(period.to).getTime() - new Date(period.from).getTime()) / 86400000) + 1;
+  const period = rangeParam === 'month' ? {from:thisMonth.from,to:today} : { from: weekAgo, to: today };
 
   const [profilesRes, todayRes, periodRes, monthRes, expensesThisRes, expensesPrevRes, activityRes, leadsRes, callsRes, evalsRes, deductionsRes, notificationsRes] = await Promise.all([
     supabase.from('user_profiles').select('id, full_name, email, role, is_active, team_id').order('full_name'),
     supabase.from('attendance').select('user_id, check_in_time, check_out_time').eq('attendance_date', today),
-    supabase.from('attendance').select('user_id, attendance_date, check_in_time, check_out_time').gte('attendance_date', period.from).lte('attendance_date', period.to),
-    supabase.from('attendance').select('user_id, attendance_date, check_in_time, check_out_time').gte('attendance_date', thisMonth.from).lte('attendance_date', thisMonth.to),
-    supabase.from('expenses').select('amount, expense_date, category').gte('expense_date', thisMonth.from).lte('expense_date', thisMonth.to),
-    supabase.from('expenses').select('amount, expense_date, category').gte('expense_date', prevMonth.from).lte('expense_date', prevMonth.to),
+    fetchAllRows((a,b)=>supabase.from('attendance').select('user_id, attendance_date, check_in_time, check_out_time').gte('attendance_date', period.from).lte('attendance_date', period.to).order('id').range(a,b)),
+    fetchAllRows((a,b)=>supabase.from('attendance').select('user_id, attendance_date, check_in_time, check_out_time').gte('attendance_date', thisMonth.from).lte('attendance_date', thisMonth.to).order('id').range(a,b)),
+    fetchAllRows((a,b)=>supabase.from('expenses').select('amount, expense_date, category').gte('expense_date', thisMonth.from).lte('expense_date', thisMonth.to).order('id').range(a,b)),
+    fetchAllRows((a,b)=>supabase.from('expenses').select('amount, expense_date, category').gte('expense_date', prevMonth.from).lte('expense_date', prevMonth.to).order('id').range(a,b)),
     supabase.from('activity_log').select('user_id, action_type, detail, created_at').order('created_at', { ascending: false }).limit(80),
     // Paged: a single select is capped at 1000 rows by PostgREST, which made every KPI stop at 1000.
     fetchAllRows((from, to) => supabase.from('leads').select('crm_status, lead_status, assigned_to, source, total_price, final_price, budget_min, budget_max, created_at, updated_at').order('id').range(from, to)),
-    fetchAllRows((from, to) => supabase.from('call_logs').select('user_id, outcome, is_valid, created_at, duration_seconds').gte('created_at', `${period.from}T00:00:00`).lte('created_at', `${period.to}T23:59:59.999`).order('created_at').range(from, to)),
+    fetchAllRows((from, to) => periodQuery(supabase.from('call_logs').select('user_id, outcome, is_valid, created_at, duration_seconds').eq('channel','Call'),reportRange(period.from,period.to)).order('id').range(from,to)),
     supabase.from('evaluations').select('employee_id, dress_code_rating, date').gte('date', period.from).lte('date', period.to),
     supabase.from('payroll_deductions').select('id, user_id, reason, amount, month_year, is_applied, source_ref, created_at').order('created_at', { ascending: false }).limit(50),
     supabase.from('notifications').select('id, user_id, title, message, is_read, created_at').order('created_at', { ascending: false }).limit(20),
   ]);
+  if([profilesRes,todayRes,periodRes,monthRes,expensesThisRes,expensesPrevRes,leadsRes,callsRes].some(x=>x.error)) return NextResponse.json({error:'Incomplete dashboard data'},{status:500});
 
   const profiles = (profilesRes.data || []).filter((p: any) => p.is_active !== false);
   const employees = profiles.filter((p: any) => p.role !== 'owner' && p.role !== 'admin' && p.role !== 'limited_admin');
@@ -117,17 +112,19 @@ export async function GET(request: Request) {
 
   // Period attendance aggregates
   const periodByUser: Record<string, { present: number; late: number; hours: number }> = {};
-  const dayKeys = new Set<string>();
+  const employeeIds=new Set(employees.map((e:any)=>e.id));
+  const seen=new Set<string>();
   (periodRes.data || []).forEach((r: any) => {
-    dayKeys.add(r.attendance_date);
+    if(!employeeIds.has(r.user_id)||!r.check_in_time||seen.has(r.user_id+r.attendance_date))return;
+    seen.add(r.user_id+r.attendance_date);
     const s = statusOf(r, office.toleranceMinutes);
     const cur = periodByUser[r.user_id] || { present: 0, late: 0, hours: 0 };
-    if (r.check_in_time) cur.present++;
+    if (!isFridayHoliday(r.attendance_date)) cur.present++;
     if (s === 'late' && !isFridayHoliday(r.attendance_date)) cur.late++;
     cur.hours += durationHours(r.check_in_time, r.check_out_time);
     periodByUser[r.user_id] = cur;
   });
-  const workingDays = Math.max(1, dayKeys.size);
+  const workingDays = Math.max(1,workingDayCount(period.from,today));
   const totalHours = Object.values(periodByUser).reduce((s, v) => s + v.hours, 0);
   const avgHours = employees.length ? totalHours / employees.length : 0;
 
@@ -153,7 +150,7 @@ export async function GET(request: Request) {
     const evals = evalByUser.get(e.id) || [];
     const avgDress = evals.length ? evals.reduce((s: number, x: any) => s + x.dress_code_rating, 0) / evals.length : null;
     const c = callScore(totalCalls, validCalls);
-    const a = attendanceScore(v.present, totalDays, v.late);
+    const a = attendanceScore(v.present, workingDays, v.late);
     const d = dressScore(avgDress);
     const total = Math.round(c * 0.40 + a * 0.30 + d * 0.30);
     return { id: e.id, name: e.full_name || e.email, role: e.role, email: e.email, scores: { callScore: c, attendanceScore: a, dressScore: d, totalScore: total }, totalScore: total, metrics: { totalCalls, validCalls, presentDays: v.present, avgDress } };
@@ -204,7 +201,7 @@ export async function GET(request: Request) {
     if (t.includes('calls answer') || t.includes('calls answered') || t === 'meeting' || t === 'interested') return 'callsAnswer';
     if (t.includes('no answer')) return 'noAnswer';
     if (t.includes('cancel') || t.includes('cancellation')) return 'cancel';
-    if (t.includes('done deal') || t.includes('d.deal') || t === 'won' || t.includes('reservation')) return 'doneDeal';
+    if (t.includes('done deal') || t.includes('d.deal') || t === 'won') return 'doneDeal';
     // fallback heuristics
     if (t === 'fresh leads') return 'newFresh';
     if (t === 'cold calls') return 'newCold';

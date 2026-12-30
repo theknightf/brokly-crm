@@ -1,4 +1,5 @@
 'use client';
+import { cairoDay, moveDay } from '@/lib/reportMetrics';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { CalendarRange, Loader2, Phone, RefreshCw } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
@@ -25,6 +26,7 @@ const fmtDate = (iso?: string) => {
   if (!iso) return '—';
   const d = new Date(iso);
   return d.toLocaleString('en-GB', {
+    timeZone: 'Africa/Cairo',
     day: '2-digit',
     month: 'short',
     hour: '2-digit',
@@ -32,85 +34,91 @@ const fmtDate = (iso?: string) => {
   });
 };
 
-export default function CallLogsReport() {
+export default function CallLogsReport({
+  members,
+  from,
+  to,
+}: {
+  members?: string[] | null;
+  from: string;
+  to: string;
+}) {
   const { loading: authLoading } = useAuth();
   const [logs, setLogs] = useState<CallLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [period, setPeriod] = useState<Period>('week');
-  const [customFrom, setCustomFrom] = useState('');
-  const [customTo, setCustomTo] = useState('');
-
+  const [period, setPeriod] = useState<Period>('range');
+  const [customFrom, setCustomFrom] = useState(from);
+  const [customTo, setCustomTo] = useState(to);
+  const controller = React.useRef<AbortController | null>(null);
+  const today = cairoDay();
+  const start =
+    period === 'range'
+      ? customFrom
+      : period === 'month'
+        ? today.slice(0, 7) + '-01'
+        : period === 'week'
+          ? moveDay(today, -((new Date(today).getUTCDay() + 6) % 7))
+          : today;
+  const end = period === 'range' ? customTo : today;
   const load = useCallback(async () => {
-    setLoading(true);
+    controller.current?.abort();
+    const c = new AbortController();
+    controller.current = c;
     setError('');
+    setLogs([]);
+    setLoading(true);
     try {
-      const res = await fetch('/api/call-log', { cache: 'no-store' });
-      const json = await res.json();
-      if (!res.ok) {
-        setError(json.error || 'Failed to load call logs');
-        setLogs([]);
-      } else {
-        setLogs(json.calls || []);
+      if (!start || !end || start > end) throw Error('Select a valid date range');
+      const rows = new Map<string, CallLog>();
+      for (let offset = 0; ; offset += 500) {
+        const params = new URLSearchParams({
+          report: '1',
+          from: start,
+          to: end,
+          offset: String(offset),
+        });
+        const response = await fetch('/api/call-log?' + params, {
+          cache: 'no-store',
+          signal: c.signal,
+        });
+        const body = await response.json();
+        if (!response.ok || !Array.isArray(body.calls)) throw Error('Incomplete call report');
+        if (c.signal.aborted) return;
+        for (const call of body.calls) rows.set(call.id, call);
+        if (body.calls.length < 500) break;
       }
-    } catch {
-      setError('Failed to load call logs');
-      setLogs([]);
+      setLogs([...rows.values()]);
+    } catch (e: any) {
+      if (!c.signal.aborted) setError(e.message);
     } finally {
-      setLoading(false);
+      if (!c.signal.aborted) setLoading(false);
     }
-  }, []);
-
+  }, [start, end]);
   useEffect(() => {
-    load();
+    void load();
+    return () => controller.current?.abort();
   }, [load]);
-
-  // Compute the period's [from, to) window as JS timestamps.
-  const [rangeStart, rangeEnd] = useMemo(() => {
-    const now = new Date();
-    if (period === 'range') {
-      const f = customFrom ? new Date(customFrom + 'T00:00:00').getTime() : 0;
-      const t = customTo ? new Date(customTo + 'T23:59:59.999').getTime() : now.getTime();
-      return [f, t];
-    }
-    if (period === 'day') {
-      return [new Date(now.toDateString()).getTime(), now.getTime()];
-    }
-    if (period === 'month') {
-      return [new Date(now.getFullYear(), now.getMonth(), 1).getTime(), now.getTime()];
-    }
-    // week: start Monday
-    const day = now.getDay();
-    const diff = (day + 6) % 7;
-    const monday = new Date(now);
-    monday.setDate(now.getDate() - diff);
-    monday.setHours(0, 0, 0, 0);
-    return [monday.getTime(), now.getTime()];
-  }, [period, customFrom, customTo]);
-
   const scoped = useMemo(
-    () =>
-      logs.filter((l) => {
-        const ts = l.created_at ? new Date(l.created_at).getTime() : NaN;
-        return Number.isFinite(ts) && ts >= rangeStart && ts <= rangeEnd;
-      }),
-    [logs, rangeStart, rangeEnd]
+    () => (members ? logs.filter((l) => members.includes(l.user_id)) : logs),
+    [logs, members]
   );
 
   const byAgent = useMemo(() => {
     const map = new Map<string, CallLog[]>();
     for (const l of scoped) {
-      const key = l.agent_name || 'Unknown';
+      const key = l.user_id || 'Unknown';
       if (!map.has(key)) map.set(key, []);
       map.get(key)!.push(l);
     }
     return Array.from(map.entries())
-      .map(([name, arr]) => ({
-        name,
+      .map(([id, arr]) => ({
+        id,
+        name: arr[0].agent_name || 'Unknown',
         total: arr.length,
         reached: arr.filter((l) => l.outcome === 'Reached').length,
         notInterested: arr.filter((l) => l.outcome === 'Not Interested').length,
-        noAnswer: arr.filter((l) => l.outcome === 'No Answer').length,
+        noAnswer: arr.filter((l) => verifyCall(l).category === 'No Answer').length,
         callbacks: arr.filter((l) => l.outcome === 'Call back later').length,
         incoming: arr.filter((l) => l.direction === 'incoming').length,
         shortCalls: arr.filter((l) => {
@@ -144,10 +152,7 @@ export default function CallLogsReport() {
     const by = new Map<string, number>();
     for (const l of scoped) {
       if (!l.created_at) continue;
-      const d = new Date(l.created_at).toLocaleDateString('en-GB', {
-        day: '2-digit',
-        month: 'short',
-      });
+      const d = cairoDay(l.created_at);
       by.set(d, (by.get(d) || 0) + 1);
     }
     const max = Math.max(1, ...Array.from(by.values()));
@@ -171,7 +176,7 @@ export default function CallLogsReport() {
   const total = scoped.length;
   const reached = scoped.filter((l) => l.outcome === 'Reached').length;
   const callbacks = scoped.filter((l) => l.outcome === 'Call back later').length;
-  const noAnswer = scoped.filter((l) => l.outcome === 'No Answer').length;
+  const noAnswer = scoped.filter((l) => verifyCall(l).category === 'No Answer').length;
 
   const quickRanges: { key: Period; label: string }[] = [
     { key: 'day', label: 'Today' },

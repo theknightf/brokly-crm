@@ -11,14 +11,14 @@ import { subscribeToFollowUps } from '@/lib/followUpEvents';
  *
  * Usage: useFollowUpSync(load) where load() re-runs the widget's fetch.
  */
-export function useFollowUpSync(refetch: () => void): void {
+export function useFollowUpSync(refetch: (force?: boolean) => void): void {
   // Keep the latest refetch in a ref so the mount-time subscription
   // never goes stale when the callback captures new state (e.g. filters).
   const ref = useRef(refetch);
   useEffect(() => {
     ref.current = refetch;
   }, [refetch]);
-  const stable = useCallback(() => ref.current(), []);
+  const stable = useCallback(() => ref.current(true), []);
   useEffect(() => {
     const unsub = subscribeToFollowUps(stable);
     const onFocus = () => ref.current();

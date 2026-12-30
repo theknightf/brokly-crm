@@ -1,3 +1,6 @@
+import {fetchAllRows} from '@/lib/supabase/fetchAllRows';
+import { workingDayCount,cairoDay, moveDay } from '@/lib/reportMetrics';
+import {cairoMinutesOfISO} from '@/lib/attendanceLogic';
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { isAdminRole } from '@/lib/roles';
@@ -17,11 +20,7 @@ function pad(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-function localDay(offset = 0): string {
-  const d = new Date();
-  d.setDate(d.getDate() + offset);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
+function localDay(offset=0){return moveDay(cairoDay(),offset);}
 
 function monthRange(year: number, month: number): { from: string; to: string } {
   const from = `${year}-${pad(month + 1)}-01`;
@@ -29,12 +28,7 @@ function monthRange(year: number, month: number): { from: string; to: string } {
   return { from, to: `${year}-${pad(month + 1)}-${pad(lastDay)}` };
 }
 
-function minutesOfDay(iso: string | null | undefined): number {
-  if (!iso) return -1;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return -1;
-  return d.getHours() * 60 + d.getMinutes();
-}
+const minutesOfDay=cairoMinutesOfISO;
 
 function durationHours(checkIn?: string | null, checkOut?: string | null): number {
   if (!checkIn || !checkOut) return 0;
@@ -77,11 +71,11 @@ export async function GET(request: Request) {
   const today = localDay(0);
   const yesterday = localDay(-1);
   const weekAgo = localDay(-6);
-  const now = new Date();
+  const now = new Date(today+'T12:00:00');
   const thisMonth = monthRange(now.getFullYear(), now.getMonth());
   const prevMonth = monthRange(now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear(), now.getMonth() === 0 ? 11 : now.getMonth() - 1);
 
-  const period = rangeParam === 'month' ? thisMonth : { from: weekAgo, to: today };
+  const period = rangeParam === 'month' ? {from:thisMonth.from,to:today} : { from: weekAgo, to: today };
 
   const [profilesRes, todayRes, periodRes, prevMonthRes, monthRes, expensesThisRes, expensesPrevRes, activityRes, leadsRes] =
     await Promise.all([
@@ -93,30 +87,31 @@ export async function GET(request: Request) {
         .from('attendance')
         .select('user_id, check_in_time, check_out_time')
         .eq('attendance_date', today),
-      supabase
+      fetchAllRows((a,b)=>supabase
         .from('attendance')
         .select('user_id, attendance_date, check_in_time, check_out_time')
         .gte('attendance_date', period.from)
-        .lte('attendance_date', period.to),
-      supabase
+        .lte('attendance_date', period.to).order('id').range(a,b)),
+      fetchAllRows((a,b)=>supabase
         .from('attendance')
         .select('user_id, attendance_date, check_in_time, check_out_time')
         .gte('attendance_date', prevMonth.from)
-        .lte('attendance_date', prevMonth.to),
-      supabase
+        .lte('attendance_date', prevMonth.to).order('id').range(a,b)),
+      fetchAllRows((a,b)=>supabase
         .from('attendance')
         .select('user_id, attendance_date, check_in_time, check_out_time')
         .gte('attendance_date', thisMonth.from)
-        .lte('attendance_date', thisMonth.to),
-      supabase.from('expenses').select('amount, expense_date, category').gte('expense_date', thisMonth.from).lte('expense_date', thisMonth.to),
-      supabase.from('expenses').select('amount, expense_date, category').gte('expense_date', prevMonth.from).lte('expense_date', prevMonth.to),
+        .lte('attendance_date', thisMonth.to).order('id').range(a,b)),
+      fetchAllRows((a,b)=>supabase.from('expenses').select('amount, expense_date, category').gte('expense_date', thisMonth.from).lte('expense_date', thisMonth.to).order('id').range(a,b)),
+      fetchAllRows((a,b)=>supabase.from('expenses').select('amount, expense_date, category').gte('expense_date', prevMonth.from).lte('expense_date', prevMonth.to).order('id').range(a,b)),
       supabase
         .from('activity_log')
         .select('user_id, action_type, detail, meta, entity_type, created_at')
         .order('created_at', { ascending: false })
         .limit(80),
-      supabase.from('leads').select('crm_status, lead_status'),
+      fetchAllRows((a,b)=>supabase.from('leads').select('crm_status, lead_status').order('id').range(a,b)),
     ]);
+  if([profilesRes,todayRes,periodRes,monthRes,expensesThisRes,expensesPrevRes,leadsRes,prevMonthRes].some(x=>x.error)) return NextResponse.json({error:'Incomplete dashboard data'},{status:500});
 
   const STATUSES_CANON_OWNER = ['Duplicate Leads','Fresh Leads','Cold Calls','Pending Leads','Following Up','Meeting','Follow Up After Meeting','Cancellation','Done Deal','Not Interested','Interested','Wrong Number','Data Rotation','Closed Number','No Answer','No Answer At All','Low Budget','Reschedule Meeting','Reservation'] as const;
   const canonMapOwner = new Map<string,string>(STATUSES_CANON_OWNER.map(s=>[s.toLowerCase(), s]));
@@ -149,7 +144,7 @@ export async function GET(request: Request) {
   let notCheckedInToday = 0;
   const attentionToday: string[] = [];
   employees.forEach((e: any) => {
-    const rec = todayMap[e.user_id];
+    const rec = todayMap[e.id];
     if (rec?.check_in_time) {
       presentToday += 1;
       if (!fridayToday && statusOf(rec, office.toleranceMinutes) === 'late') {
@@ -165,17 +160,19 @@ export async function GET(request: Request) {
 
   // ── Period stats (attendance rate, hours, overtime) ──────────────────
   const periodByUser: Record<string, { present: number; late: number; hours: number }> = {};
-  const dayKeys = new Set<string>();
+  const employeeIds=new Set(employees.map((e:any)=>e.id));
+  const seen=new Set<string>();
   (periodRes.data || []).forEach((r: any) => {
-    dayKeys.add(r.attendance_date);
+    if(!employeeIds.has(r.user_id)||!r.check_in_time||seen.has(r.user_id+r.attendance_date))return;
+    seen.add(r.user_id+r.attendance_date);
     const s = statusOf(r, office.toleranceMinutes);
     const cur = periodByUser[r.user_id] || { present: 0, late: 0, hours: 0 };
-    if (r.check_in_time) cur.present += 1;
+    if (!isFridayHoliday(r.attendance_date)) cur.present += 1;
     if (s === 'late' && !isFridayHoliday(r.attendance_date)) cur.late += 1;
     cur.hours += durationHours(r.check_in_time, r.check_out_time);
     periodByUser[r.user_id] = cur;
   });
-  const workingDays = Math.max(1, dayKeys.size);
+  const workingDays = Math.max(1,workingDayCount(period.from,today));
   const totalHours = Object.values(periodByUser).reduce((s, v) => s + v.hours, 0);
   const avgHours = employees.length ? totalHours / Math.max(1, employees.length) : 0;
 
@@ -279,15 +276,18 @@ export async function GET(request: Request) {
 
   // ── Monthly summary (attendance, team perf, expenses) ────────────────
   const monthByUser: Record<string, { present: number; late: number; hours: number }> = {};
+  seen.clear();
   (monthRes.data || []).forEach((r: any) => {
+    if(!employeeIds.has(r.user_id)||!r.check_in_time||r.attendance_date>today||seen.has(r.user_id+r.attendance_date))return;
+    seen.add(r.user_id+r.attendance_date);
     const s = statusOf(r, office.toleranceMinutes);
     const cur = monthByUser[r.user_id] || { present: 0, late: 0, hours: 0 };
-    if (r.check_in_time) cur.present += 1;
-    if (s === 'late') cur.late += 1;
+    if (!isFridayHoliday(r.attendance_date)) cur.present += 1;
+    if (s === 'late' && !isFridayHoliday(r.attendance_date)) cur.late += 1;
     cur.hours += durationHours(r.check_in_time, r.check_out_time);
     monthByUser[r.user_id] = cur;
   });
-  const monthWorkingDays = Math.max(1, new Set((monthRes.data || []).map((r: any) => r.attendance_date)).size);
+  const monthWorkingDays = Math.max(1,workingDayCount(thisMonth.from,today));
   const monthSlots = monthWorkingDays * Math.max(1, employees.length);
   const monthPresent = Object.values(monthByUser).reduce((s, v) => s + v.present, 0);
   const monthLate = Object.values(monthByUser).reduce((s, v) => s + v.late, 0);

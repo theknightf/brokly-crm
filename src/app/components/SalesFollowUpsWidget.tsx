@@ -124,6 +124,7 @@ export default function SalesFollowUpsWidget({ variant = 'default' }: { variant?
   };
   const L = (key: string, fallback: string, vars?: Record<string, string | number>) => (agent ? t(key, vars) : fallback);
   const [activeTab, setActiveTab] = useState<TabKey>('today');
+  const [totals,setTotals]=useState<Record<string,number>>();
   const [allFollowUps, setAllFollowUps] = useState<FollowUpItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [completingId, setCompletingId] = useState<string | null>(null);
@@ -133,7 +134,7 @@ export default function SalesFollowUpsWidget({ variant = 'default' }: { variant?
 
   const loadData = useCallback(async () => {
     try {
-      const list = await followUpsService.getAll();
+      const list = await followUpsService.getAll({onMeta:m=>setTotals(m.counts)});
       const items = (Array.isArray(list) ? list : []) as FollowUpItem[];
       setAllFollowUps(items);
     } catch {
@@ -163,7 +164,7 @@ export default function SalesFollowUpsWidget({ variant = 'default' }: { variant?
   const todayList = activeItems.filter((f) => followUpBucket(f as any, today) === 'today');
   const upcomingList = activeItems.filter((f) => followUpBucket(f as any, today) === 'upcoming');
 
-  const counts = {
+  const counts = totals ? {overdue:totals.overdue,today:totals.today,upcoming:totals.upcoming,all:totals.open} : {
     today: todayList.length,
     overdue: overdueList.length,
     upcoming: upcomingList.length,

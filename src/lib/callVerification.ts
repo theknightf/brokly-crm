@@ -27,8 +27,8 @@ export interface VerificationResult {
   cls: string;
 }
 
-const SUCCESS_OUTCOMES = ['Reached', 'Interested', 'Site Visit', 'Won Deal', 'Customer Replied'];
-const NO_ANSWER_OUTCOMES = ['No Answer', 'No Answer At All', 'Busy', 'Wrong Number', 'No Reply'];
+const SUCCESS_OUTCOMES = ['Answered', 'Reached', 'Interested', 'Site Visit', 'Won Deal', 'Customer Replied'];
+const NO_ANSWER_OUTCOMES = ['No Answer', 'No Answer At All', 'Busy', 'Wrong Phone', 'Closed Number', 'Wrong Number', 'No Reply'];
 
 export function verifyCall(row: CallLogShape): VerificationResult {
   const duration = Math.max(0, Math.floor(Number(row.duration_seconds) || 0));
@@ -50,7 +50,7 @@ export function verifyCall(row: CallLogShape): VerificationResult {
     };
   }
 
-  if (SUCCESS_OUTCOMES.includes(outcome) || duration >= 60) {
+  if (SUCCESS_OUTCOMES.includes(outcome) || (duration >= 60 && !NO_ANSWER_OUTCOMES.includes(outcome))) {
     return {
       category: 'Successful',
       label: 'Connected',

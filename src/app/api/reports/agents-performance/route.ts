@@ -7,10 +7,13 @@ export async function GET(request: Request) {
   const target = new URL('/api/reports/goals-summary', request.url);
   if (from) target.searchParams.set('from', from);
   if (to) target.searchParams.set('to', to);
-  const headers: Record<string,string> = {};
+  const headers: Record<string, string> = {};
   const c = request.headers.get('cookie');
   if (c) headers['cookie'] = c;
   const res = await fetch(target.toString(), { headers, cache: 'no-store' });
   const body = await res.text();
-  return new NextResponse(body, { status: res.status, headers: { 'content-type': res.headers.get('content-type') || 'application/json' } });
+  return new NextResponse(body, {
+    status: res.status,
+    headers: { 'content-type': res.headers.get('content-type') || 'application/json' },
+  });
 }

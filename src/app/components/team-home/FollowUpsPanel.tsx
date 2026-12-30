@@ -44,12 +44,13 @@ function useWhen() {
 }
 
 export function FollowUpsPanel({
-  items,
+  items, counts,
   loading,
   error,
   onRetry,
   onChanged,
 }: {
+  counts?: Record<string,number>;
   items: FollowUp[] | null;
   loading: boolean;
   error: boolean;
@@ -124,7 +125,7 @@ export function FollowUpsPanel({
                   k === 'overdue' && lists.overdue.length > 0 ? 'bg-red-400/15 text-red-500 dark:text-red-300' : 'bg-black/[0.06] dark:bg-zinc-700/60'
                 }`}
               >
-                {items ? fmt(lists[k].length) : '–'}
+                {items ? fmt(counts?.[k] ?? lists[k].length) : '–'}
               </span>
             </>
           ),

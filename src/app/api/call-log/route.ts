@@ -1,3 +1,4 @@
+import {periodQuery,reportRange} from '@/lib/reportMetrics';
 import { NextResponse } from 'next/server';
 import { createClient as createServerClient } from '@/lib/supabase/server';
 import { isAdminRole } from '@/lib/roles';
@@ -81,6 +82,7 @@ export async function POST(request: Request) {
   // Resolve the project linked to the entity so every call log carries
   // project/lead context for the reports.
   let projectName = '';
+  let leadStage:string|null=null;
   if (entity_id) {
     try {
       if (entity_type === 'follow_up') {
@@ -92,18 +94,20 @@ export async function POST(request: Request) {
         if (fu?.lead_id) {
           const { data: lead } = await supabase
             .from('leads')
-            .select('project')
+            .select('project,crm_status,lead_status')
             .eq('id', fu.lead_id)
             .maybeSingle();
           projectName = lead?.project || '';
+          leadStage=lead?.crm_status || lead?.lead_status || null;
         }
       } else {
         const { data: lead } = await supabase
           .from('leads')
-          .select('project')
+          .select('project,crm_status,lead_status')
           .eq('id', entity_id)
           .maybeSingle();
         projectName = lead?.project || '';
+          leadStage=lead?.crm_status || lead?.lead_status || null;
       }
     } catch {
       // project name is best-effort — the call is still logged
@@ -129,6 +133,7 @@ export async function POST(request: Request) {
     notes: notes || '',
     client_ref: ref,
     project_name: projectName,
+    lead_stage: leadStage,
     is_valid: true,
     is_flagged: false,
     flag_reason: '',
@@ -439,13 +444,22 @@ export async function GET(request: Request) {
   const entityId = url.searchParams.get('entity_id');
 
   let query = supabase.from('call_logs').select('*').order('created_at', { ascending: false });
+  const report=url.searchParams.get('report')==='1';
+  const offset=Math.max(0,parseInt(url.searchParams.get('offset')||'0',10)||0);
+  if(report){
+    if(!from||!to)return NextResponse.json({error:'Missing dates'},{status:400});
+    try{query=periodQuery(query.eq('channel','Call'),reportRange(from,to)).order('id');}
+    catch{return NextResponse.json({error:'Invalid range'},{status:400});}
+  }else{
   if (from) query = query.gte('created_at', `${from}T00:00:00`);
   if (to) query = query.lte('created_at', `${to}T23:59:59.999`);
+  }
   if (userId) query = query.eq('user_id', userId);
   if (entityType) query = query.eq('entity_type', entityType);
   if (entityId) query = query.eq('entity_id', entityId);
 
-  const { data, error } = await query.limit(500);
+  const { data, error } = await query.range(report?offset:0,(report?offset:0)+499);
+  if(report && error)return NextResponse.json({error:'Incomplete call report'},{status:500});
 
   if (error) {
     const msg = (error.message || '').toLowerCase();

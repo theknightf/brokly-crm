@@ -59,6 +59,19 @@ export async function GET(req: Request) {
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   try {
+    const query = new URL(req.url).searchParams;
+    const page = async (tab: string, limit: number) => {
+      const p = Object.fromEntries(['agent','team','stage','type','priority','from','to','sort','q'].map(k => [k, query.get(k) || '']));
+      const {data,error} = await serverClient.rpc('follow_up_page', {p: {...p, tab, limit, offset: Math.max(0, Number.parseInt(query.get('offset') || '0',10) || 0)}});
+      if (error || !data?.counts) throw new Error('Could not load follow-up metrics');
+      return {...data,counts:{...data.counts,dueToday:data.counts.today}};
+    };
+    if (query.has('tab') || query.has('counts')) {
+      const tab = query.get('tab') || 'open';
+      if (!['overdue','today','upcoming','done','open'].includes(tab)) return NextResponse.json({error:'Invalid tab'}, {status:400});
+      const result = await page(tab, query.has('counts') ? 0 : Math.min(1000,Math.max(1,Number.parseInt(query.get('limit') || '500',10) || 500)));
+      return NextResponse.json(result, {headers:{'Cache-Control':'private, no-store'}});
+    }
     const db: any = getSupabaseService();
     let profileRole: string | null = null;
     try {
@@ -90,13 +103,6 @@ export async function GET(req: Request) {
     const params = new URL(req.url).searchParams;
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
 
-    // ?counts=1 → overdue / today / upcoming numbers only (dashboards), no rows shipped.
-    if (params.get('counts') === '1') {
-      const { data: c, error: cErr } = await db.rpc('follow_ups_counts', { p_is_admin: isAdmin, p_owner_ids: ownerIds, p_today: today });
-      if (cErr) return NextResponse.json({ error: cErr.message }, { status: 200 });
-      return NextResponse.json({ counts: c || { overdue: 0, dueToday: 0, upcoming: 0 } });
-    }
-
     // Default: up to 1000 overdue (leads with no action/call first, then the newest) + everything due up to
     // 7 days ahead + 100 latest completed.
     // ?all=1 → every open follow-up (the old behaviour; ~13k rows / 8 MB for admins).
@@ -117,7 +123,7 @@ export async function GET(req: Request) {
         };
     const [{ data, error }, countsRes] = await Promise.all([
       db.rpc('follow_ups_feed', rpcArgs),
-      all ? Promise.resolve({ data: null }) : db.rpc('follow_ups_counts', { p_is_admin: isAdmin, p_owner_ids: ownerIds, p_today: today }),
+      page('open', 0),
     ]);
     if (error) {
       // Same convention as /api/workspace/follow-ups: HTTP 200 with an empty list + error text, so the UI shows the message.
@@ -125,10 +131,10 @@ export async function GET(req: Request) {
     }
     const rows = Array.isArray(data) ? data : [];
     // Every overdue follow-up this person has, so the page knows whether another batch is waiting.
-    const overdueTotal = all ? null : Number((countsRes as any)?.data?.overdue ?? 0) || 0;
-    return NextResponse.json({ followUps: rows, count: rows.length, partial: !all, overdueLimit, overdueTotal });
+    const overdueTotal = countsRes.counts.overdue;
+    return NextResponse.json({ followUps: rows, count: rows.length, counts: countsRes.counts, partial: !all, overdueLimit, overdueTotal });
   } catch (e: any) {
-    return NextResponse.json({ followUps: [], count: 0, error: e?.message || 'Failed to load follow-ups' }, { status: 200 });
+    return NextResponse.json({ followUps: [], count: 0, error: e?.message || 'Failed to load follow-ups' }, { status: 500 });
   }
 }
 
@@ -192,7 +198,11 @@ export async function POST(request: Request) {
     updated_at: now,
   };
   const leadId = String(body.leadId || '').trim();
-  if (leadId) row.lead_id = leadId;
+  if (leadId) {
+    const {data:lead,error}=await serverClient.from('leads').select('id').eq('id',leadId).maybeSingle();
+    if(error || !lead) return NextResponse.json({error:'Lead unavailable'}, {status:403});
+    row.lead_id=leadId;
+  }
 
   try {
     const db: any = getSupabaseService();
@@ -223,7 +233,7 @@ export async function POST(request: Request) {
         await db
           .from('leads')
           .update({
-            follow_up_due: dueDate,
+            follow_up_due: ['Completed','Cancelled'].includes(status) ? null : dueDate,
             last_action_at: now,
             last_action_by: user.id,
             last_activity_at: now,

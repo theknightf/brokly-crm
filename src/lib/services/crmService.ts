@@ -2011,7 +2011,7 @@ export const followUpsService = {
    * latest completed). `{ all: true }` loads every open follow-up (heavy for admins: thousands of rows).
    * `onMeta` receives the person's total overdue count, so the page can offer the next batch.
    */
-  async getAll(opts: { all?: boolean; overdue?: number; onMeta?: (m: { overdueTotal: number | null }) => void } = {}) {
+  async getAll(opts: { all?: boolean; overdue?: number; onMeta?: (m: { overdueTotal: number | null; counts?: Record<string,number> }) => void } = {}) {
     // Preferred path: RLS-proof server read via GET /api/follow-ups, whose
     // canonical contract is `{ followUps, count }` (same as
     // /api/workspace/follow-ups). Accept `{ data }` / `{ data: { data } }`
@@ -2023,7 +2023,7 @@ export const followUpsService = {
       const j = await res.json().catch(() => null);
       if (res.ok && j && typeof j === 'object') {
         const t = (j as any).overdueTotal;
-        opts.onMeta?.({ overdueTotal: typeof t === 'number' ? t : null });
+        opts.onMeta?.({ overdueTotal: typeof t === 'number' ? t : null, counts:j.counts });
       }
       if (res.ok && j && typeof j === 'object') {
         if (typeof (j as any).error === 'string' && (j as any).error) {
@@ -2154,23 +2154,8 @@ export const followUpsService = {
           upcoming: Number(j.counts.upcoming) || 0,
         };
       }
-    } catch {}
-    try {
-      const all: any[] = await (followUpsService.getAll() as Promise<any[]>);
-      const today = cairoToday();
-      let overdue = 0;
-      let dueToday = 0;
-      let upcoming = 0;
-      for (const f of all || []) {
-        const b = followUpBucket(f, today);
-        if (b === 'late') overdue++;
-        else if (b === 'today') dueToday++;
-        else if (b === 'upcoming') upcoming++;
-      }
-      return { overdue, dueToday, upcoming };
-    } catch {
-      return { overdue: 0, dueToday: 0, upcoming: 0 };
-    }
+    } catch { /* A capped page cannot be substituted for a count. */ }
+    throw new Error('Follow-up counts unavailable');
   },
 
   async create(fu: any, userId: string) {
@@ -3932,11 +3917,8 @@ function rowToCustomer(row: any) {
 // ─── REPORTS ─────────────────────────────────────────────────────────────────
 
 export const reportsService = {
-  getSummary(from?: string, to?: string) {
-    // When a date range is requested, cache under a range-scoped key so the
-    // all-time callers (dashboard charts) never share stale scoped data.
-    const key = from && to ? `reportsSummary:${from}:${to}` : 'reportsSummary';
-    return cachedRead(key, () => fetchReportsSummary(from, to));
+  getSummary(from?: string,to?: string, scope?:string) {
+    return fetchReportsSummary(from,to,scope);
   },
 
   async getCallsMatrix(filters: {
@@ -4002,8 +3984,9 @@ export const reportsService = {
   },
 };
 
-async function fetchReportsSummary(from?: string, to?: string) {
+async function fetchReportsSummary(from?: string, to?: string,scope?:string) {
   const params = new URLSearchParams();
+  if(scope)params.set('scope',scope);
   if (from) params.set('from', from);
   if (to) params.set('to', to);
   const qs = params.toString();

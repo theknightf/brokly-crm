@@ -48,7 +48,11 @@ export async function fetchAllRows<T = any>(
         break;
       }
     }
-    if (done) break;
+    if (done && all.length <= maxRows) return {data:all,error:null};
+  }
+  if (all.length >= maxRows) {
+    const extra = await build(maxRows, maxRows);
+    if(extra.error || extra.data?.length) return {data:[],error:extra.error || new Error('Row limit exceeded')} ;
   }
   return { data: all, error: null };
 }
